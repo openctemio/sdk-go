@@ -1,0 +1,342 @@
+{
+  "checks": [
+    {
+      "id": "tool.*.binary",
+      "codes": [
+        "ok",
+        "not_installed",
+        "broken",
+        "check_error"
+      ]
+    },
+    {
+      "id": "tool.*.selection",
+      "codes": [
+        "not_selected",
+        "policy_excluded"
+      ]
+    },
+    {
+      "id": "tool.*.registration",
+      "codes": [
+        "register_failed"
+      ]
+    },
+    {
+      "id": "tools.adapter.*",
+      "codes": [
+        "adapter_refused"
+      ]
+    },
+    {
+      "id": "tools.available",
+      "codes": [
+        "ok",
+        "none"
+      ]
+    },
+    {
+      "id": "identity.state_persistent",
+      "codes": [
+        "persistent",
+        "not_persistent",
+        "unknown"
+      ]
+    },
+    {
+      "id": "identity.key_renewal",
+      "codes": [
+        "enabled",
+        "disabled",
+        "off_not_persistent",
+        "start_failed"
+      ]
+    },
+    {
+      "id": "storage.outbox_persistent",
+      "codes": [
+        "persistent",
+        "not_persistent",
+        "unknown"
+      ]
+    },
+    {
+      "id": "network.scan_proxy_inherit",
+      "codes": [
+        "direct",
+        "inherit_explicit",
+        "inherits_proxy"
+      ]
+    },
+    {
+      "id": "platform.ca_pin_host",
+      "codes": [
+        "ip_url_with_pin"
+      ]
+    },
+    {
+      "id": "runtime.oom_protect",
+      "codes": [
+        "protected",
+        "not_requested",
+        "unsupported",
+        "no_permission",
+        "failed"
+      ]
+    },
+    {
+      "id": "runtime.sandbox_network",
+      "codes": [
+        "confined",
+        "userns_disabled_host",
+        "userns_blocked",
+        "userns_restricted",
+        "off",
+        "sandbox_off",
+        "unavailable"
+      ]
+    },
+    {
+      "id": "runtime.sandbox_unconfined",
+      "codes": [
+        "sandboxed",
+        "active_refused",
+        "acknowledged",
+        "settings_invalid",
+        "probe_failed",
+        "required_unmet"
+      ]
+    },
+    {
+      "id": "config.alias_deprecated",
+      "codes": [
+        "legacy_name"
+      ]
+    },
+    {
+      "id": "config.env_unknown",
+      "codes": [
+        "unknown"
+      ]
+    },
+    {
+      "id": "platform.tls",
+      "codes": [
+        "ok",
+        "ca_file_unreadable",
+        "ca_dir_unreadable"
+      ]
+    },
+    {
+      "id": "policy.local",
+      "codes": [
+        "enforced",
+        "absent",
+        "required_absent"
+      ]
+    },
+    {
+      "id": "policy.template_keys",
+      "codes": [
+        "ok",
+        "not_needed",
+        "missing"
+      ]
+    },
+    {
+      "id": "runtime.command_poller",
+      "codes": [
+        "running",
+        "stopped"
+      ]
+    },
+    {
+      "id": "runtime.task_root_memory",
+      "codes": [
+        "in_memory",
+        "on_disk"
+      ]
+    },
+    {
+      "id": "runtime.control_dns",
+      "codes": [
+        "resolving",
+        "address_literal",
+        "via_proxy",
+        "plain_http",
+        "cached_address",
+        "lookup_failed",
+        "recovered"
+      ]
+    },
+    {
+      "id": "network.core_addresses",
+      "codes": [
+        "listed",
+        "not_reported",
+        "none_known"
+      ]
+    },
+    {
+      "id": "runtime.isolation",
+      "codes": [
+        "strong",
+        "process_only",
+        "none_proven"
+      ]
+    },
+    {
+      "id": "network.egress",
+      "codes": [
+        "direct",
+        "proxy",
+        "none",
+        "auto",
+        "unknown",
+        "unsupported"
+      ]
+    },
+    {
+      "id": "network.dns_view",
+      "codes": [
+        "consistent",
+        "split_view",
+        "no_resolvers",
+        "resolv_conf_unreadable",
+        "unknown"
+      ]
+    },
+    {
+      "id": "network.declared_vs_detected",
+      "codes": [
+        "routed",
+        "unrouted",
+        "nothing_declared",
+        "routes_unknown"
+      ]
+    },
+    {
+      "id": "network.dns_search",
+      "codes": [
+        "search_domains"
+      ]
+    },
+    {
+      "id": "storage.store_dir",
+      "codes": [
+        "private",
+        "not_private"
+      ]
+    },
+    {
+      "id": "storage.store_key",
+      "codes": [
+        "separate_key_file",
+        "on_data_volume",
+        "permissive"
+      ]
+    },
+    {
+      "id": "storage.store_disk",
+      "codes": [
+        "ok",
+        "low",
+        "critical",
+        "unknown"
+      ]
+    },
+    {
+      "id": "storage.store_persistent",
+      "codes": [
+        "persistent",
+        "not_persistent",
+        "unknown"
+      ]
+    },
+    {
+      "id": "doctor.version",
+      "codes": [
+        "version"
+      ],
+      "local": true
+    },
+    {
+      "id": "runtime.cgroup_envelope",
+      "codes": [
+        "off",
+        "delegated",
+        "not_delegated"
+      ],
+      "local": true
+    },
+    {
+      "id": "storage.disk_free",
+      "codes": [
+        "unknown",
+        "low",
+        "ok"
+      ],
+      "local": true
+    },
+    {
+      "id": "identity.state_dir",
+      "codes": [
+        "missing",
+        "unreadable",
+        "not_a_directory",
+        "not_writable",
+        "ok"
+      ],
+      "local": true
+    },
+    {
+      "id": "platform.dns",
+      "codes": [
+        "not_set",
+        "url_invalid",
+        "ip_literal",
+        "unresolved",
+        "resolved"
+      ],
+      "local": true
+    },
+    {
+      "id": "platform.reachable",
+      "codes": [
+        "url_invalid",
+        "reachable",
+        "plain_http"
+      ],
+      "local": true
+    },
+    {
+      "id": "platform.clock_skew",
+      "codes": [
+        "no_date",
+        "skewed",
+        "drifting",
+        "ok"
+      ],
+      "local": true
+    },
+    {
+      "id": "policy.kill_switch_path",
+      "codes": [
+        "not_set",
+        "engaged",
+        "dir_missing",
+        "ready"
+      ],
+      "local": true
+    },
+    {
+      "id": "policy.local_parse",
+      "codes": [
+        "invalid",
+        "ok",
+        "warnings"
+      ],
+      "local": true
+    }
+  ]
+}
