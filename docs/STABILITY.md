@@ -240,3 +240,19 @@ A wrapper that starts processes without these helpers must call
 The live suite (`live_test.go`, `OPENCTEM_CONFORMANCE_URL` /
 `OPENCTEM_CONFORMANCE_KEY`) runs the results contract against a real
 platform.
+
+## Setup check ids
+
+A check id and its codes (`ConfigCheck.ID`, `ConfigCheck.Code`) are wire
+contract: the platform explains each (id, code) from its own catalog and shows
+"the platform does not know this check yet" for one it lacks.
+
+- Register every new check in `sensorkit.CheckRegistry()` in the same change.
+  `TestCheckRegistryCoversTheSource` fails for a `Check*` id constant or a
+  literal check code that is not listed.
+- Refresh `pkg/sensorkit/testdata/check-registry.json` with
+  `go test ./pkg/sensorkit -run TestCheckRegistryGolden -update`. The platform
+  (openctemio/openctem, `server/scripts/sync-sensor-checks.sh`) copies that
+  file and its contract test fails until the platform catalog explains every
+  id and code in it.
+- Never rename an id or a code; add a new one and keep the old one registered.
