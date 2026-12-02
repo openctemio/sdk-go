@@ -31,6 +31,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -61,19 +62,23 @@ func ParsePin(s string) (string, error) {
 	return s, nil
 }
 
-// SelfSigned makes a TLS certificate for key. It carries no host name: the
-// peer checks the pin, never the name.
+// ServerName is the one name in an outbox certificate. It names no host:
+// the relay verifies the certificate it pinned, under this fixed name.
+const ServerName = "openctem-outbox"
+
+// SelfSigned makes the self-signed TLS certificate of key. The same key
+// always gives the same certificate (fixed serial from the key, fixed
+// validity, deterministic Ed25519 signature), so the certificate the relay
+// pinned at pairing survives restarts.
 func SelfSigned(key ed25519.PrivateKey) (tls.Certificate, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	now := time.Now()
+	sum := sha256.Sum256(key.Public().(ed25519.PublicKey))
+	serial := new(big.Int).SetBytes(sum[:15])
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "openctem-outbox"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		Subject:               pkix.Name{CommonName: ServerName},
+		DNSNames:              []string{ServerName},
+		NotBefore:             time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              time.Date(2126, 1, 1, 0, 0, 0, 0, time.UTC),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
@@ -114,3 +119,25 @@ var (
 	errNoCert    = errors.New("outbox: peer sent no certificate")
 	errNotPinned = errors.New("outbox: peer key is not pinned")
 )
+
+// CertificateText is the base64 form of a certificate's DER bytes: what the
+// edge's install prints and the relay's configuration takes.
+func CertificateText(c tls.Certificate) string {
+	return base64.StdEncoding.EncodeToString(c.Certificate[0])
+}
+
+// parseCertificateText reads CertificateText.
+func parseCertificateText(s string) (*x509.Certificate, error) {
+	der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil {
+		return nil, errors.New("outbox: server certificate is not base64")
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, errors.New("outbox: server certificate does not parse")
+	}
+	if _, ok := c.PublicKey.(ed25519.PublicKey); !ok {
+		return nil, errors.New("outbox: server certificate key is not Ed25519")
+	}
+	return c, nil
+}

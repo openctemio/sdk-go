@@ -23,16 +23,16 @@ import (
 )
 
 type rig struct {
-	srv       *Server
-	url       string
-	relayKey  ed25519.PrivateKey
-	outDir    string
-	inDir     string
-	base      string
-	link      syncfeed.LinkID
-	logs      *bytes.Buffer
-	shutdown  func()
-	serverPin string
+	srv        *Server
+	url        string
+	relayKey   ed25519.PrivateKey
+	outDir     string
+	inDir      string
+	base       string
+	link       syncfeed.LinkID
+	logs       *bytes.Buffer
+	shutdown   func()
+	serverCert string
 }
 
 func key(t *testing.T) ed25519.PrivateKey {
@@ -65,7 +65,7 @@ func newRig(t *testing.T, mut func(*ServerConfig)) *rig {
 		t.Fatal(err)
 	}
 	go func() { _ = srv.Serve(ln) }()
-	r.srv, r.url, r.serverPin = srv, "https://"+ln.Addr().String(), srv.ServerPin()
+	r.srv, r.url, r.serverCert = srv, "https://"+ln.Addr().String(), srv.Certificate()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -76,7 +76,7 @@ func newRig(t *testing.T, mut func(*ServerConfig)) *rig {
 
 func (r *rig) client(t *testing.T, k ed25519.PrivateKey) *Client {
 	t.Helper()
-	c, err := NewClient(ClientConfig{URL: r.url, Key: k, ServerPin: r.serverPin, Timeout: 5 * time.Second})
+	c, err := NewClient(ClientConfig{URL: r.url, Key: k, ServerCert: r.serverCert, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,9 @@ func TestOutboxUnknownClientRefusedAtTLS(t *testing.T) {
 		}
 	}
 	// No certificate at all: also refused at the handshake.
-	conn, err := tls.Dial("tcp", strings.TrimPrefix(r.url, "https://"), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // test
+	noCert, _ := ClientTLS(key(t), r.serverCert)
+	noCert.Certificates = nil
+	conn, err := tls.Dial("tcp", strings.TrimPrefix(r.url, "https://"), noCert)
 	if err == nil {
 		_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
 		if err == nil {
@@ -170,18 +172,11 @@ func TestOutboxUnknownClientRefusedAtTLS(t *testing.T) {
 func TestOutboxReplayRefused(t *testing.T) {
 	r := newRig(t, nil)
 	page := r.writePage(t, 1, "sealed-page")
-	cert, _ := SelfSigned(r.relayKey)
-	pinned := r.serverPin
-	tr := &http.Transport{TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, InsecureSkipVerify: true, //nolint:gosec // pinned below
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			p, _ := Pin(cs.PeerCertificates[0].PublicKey)
-			if p != pinned {
-				return errNotPinned
-			}
-			return nil
-		},
-	}}
+	tlsCfg, err := ClientTLS(r.relayKey, r.serverCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{TLSClientConfig: tlsCfg}
 	hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	signer, _ := sensorsig.NewSigner(r.relayKey)
 	req, _ := http.NewRequest(http.MethodGet, r.url+PathPrefix+page, nil)
@@ -294,19 +289,20 @@ func TestServerConfigRefusals(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	if _, err := NewClient(ClientConfig{URL: "http://x", Key: key(t), ServerPin: pin}); err == nil {
+	cert, _ := SelfSigned(key(t))
+	if _, err := NewClient(ClientConfig{URL: "http://x", Key: key(t), ServerCert: CertificateText(cert)}); err == nil {
 		t.Error("plain http client accepted")
 	}
-	if _, err := NewClient(ClientConfig{URL: "https://x", Key: key(t), ServerPin: "nope"}); err == nil {
-		t.Error("bad server pin accepted")
+	if _, err := NewClient(ClientConfig{URL: "https://x", Key: key(t), ServerCert: "nope"}); err == nil {
+		t.Error("bad server certificate accepted")
 	}
 }
 
 // A server whose key is not the pinned one is refused by the client.
 func TestClientRefusesUnpinnedServer(t *testing.T) {
 	r := newRig(t, nil)
-	other, _ := Pin(key(t).Public())
-	c, err := NewClient(ClientConfig{URL: r.url, Key: r.relayKey, ServerPin: other, Timeout: 5 * time.Second})
+	otherCert, _ := SelfSigned(key(t))
+	c, err := NewClient(ClientConfig{URL: r.url, Key: r.relayKey, ServerCert: CertificateText(otherCert), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,5 +322,14 @@ func TestOutboxAllowFrom(t *testing.T) {
 	page2 := r2.writePage(t, 1, "p")
 	if _, err := r2.client(t, r2.relayKey).Get(context.Background(), page2); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSelfSignedIsStable(t *testing.T) {
+	k := key(t)
+	a, _ := SelfSigned(k)
+	b, _ := SelfSigned(k)
+	if CertificateText(a) != CertificateText(b) {
+		t.Fatal("the certificate changes between starts; a pinned relay would be locked out")
 	}
 }
