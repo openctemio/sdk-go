@@ -159,11 +159,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	return s, nil
 }
 
-// ServerPin is the pin the relay pins for this server.
-func (s *Server) ServerPin() string {
-	p, _ := Pin(s.cfg.TLSKey.Public())
-	return p
-}
+// Certificate is the certificate the relay pins (CertificateText).
+func (s *Server) Certificate() string { return CertificateText(s.cert) }
 
 // TLSConfig is the server's TLS configuration: TLS 1.3, a client
 // certificate required, and its key checked against the pins during the
