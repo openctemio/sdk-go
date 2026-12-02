@@ -1,4 +1,8 @@
-// Package outbox is the HTTPS outbox of a sync-feed mailbox: for an edge
+// Package outbox is the relay's client of the HTTPS outbox of a sync-feed
+// mailbox, and the pinning rules both ends share; the server is package
+// outboxserver, so a sensor that links this package links no listener.
+//
+// The HTTPS outbox of a sync-feed mailbox: for an edge
 // host without object storage. It is a separate minimal server (its own
 // container) that serves objects the edge already signed and sealed from a
 // read-only outbox folder, and takes the platform's sealed scope documents
@@ -94,9 +98,12 @@ func SelfSigned(key ed25519.PrivateKey) (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, nil
 }
 
-// peerKey returns the Ed25519 key of the first certificate the peer sent
-// when its pin is in pins.
-func peerKey(raw [][]byte, pins map[string]bool) (ed25519.PublicKey, error) {
+// PathPrefix is the URL path of objects: PathPrefix + name.
+const PathPrefix = "/v1/o/"
+
+// PeerKey returns the Ed25519 key of the first certificate the peer sent
+// when its pin is in pins (the server's check of a relay).
+func PeerKey(raw [][]byte, pins map[string]bool) (ed25519.PublicKey, error) {
 	if len(raw) == 0 {
 		return nil, errNoCert
 	}
