@@ -23,6 +23,8 @@
 /pkg/client/transport_v3*.go @0xmanhnv
 /pkg/mailbox/** @0xmanhnv
 /pkg/edgesync/** @0xmanhnv
+/pkg/sensorkit/edge*.go @0xmanhnv
+/pkg/client/edgesync.go @0xmanhnv
 # local-policy
 /pkg/core/local_policy*.go @0xmanhnv
 /pkg/core/refused_targets.go @0xmanhnv
