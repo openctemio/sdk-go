@@ -1,4 +1,4 @@
-package outbox
+package outboxserver
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/openctemio/contract/syncfeed"
 	"github.com/openctemio/sdk-go/pkg/mailbox"
+	"github.com/openctemio/sdk-go/pkg/mailbox/outbox"
 	"github.com/openctemio/sdk-go/pkg/sensorsig"
 )
 
@@ -49,7 +50,7 @@ func newRig(t *testing.T, mut func(*ServerConfig)) *rig {
 	base := t.TempDir()
 	r := &rig{relayKey: key(t), base: base, outDir: filepath.Join(base, "outbox"), inDir: filepath.Join(base, "inbox"), logs: &bytes.Buffer{}}
 	r.link, _ = syncfeed.NewLinkID()
-	pin, _ := Pin(r.relayKey.Public())
+	pin, _ := outbox.Pin(r.relayKey.Public())
 	var mu sync.Mutex
 	cfg := ServerConfig{OutboxDir: r.outDir, InboxDir: r.inDir, TLSKey: key(t), ClientPins: []string{pin},
 		Logger: slogTo(r.logs, &mu)}
@@ -74,9 +75,9 @@ func newRig(t *testing.T, mut func(*ServerConfig)) *rig {
 	return r
 }
 
-func (r *rig) client(t *testing.T, k ed25519.PrivateKey) *Client {
+func (r *rig) client(t *testing.T, k ed25519.PrivateKey) *outbox.Client {
 	t.Helper()
-	c, err := NewClient(ClientConfig{URL: r.url, Key: k, ServerCert: r.serverCert, Timeout: 5 * time.Second})
+	c, err := outbox.NewClient(outbox.ClientConfig{URL: r.url, Key: k, ServerCert: r.serverCert, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestOutboxUnknownClientRefusedAtTLS(t *testing.T) {
 		}
 	}
 	// No certificate at all: also refused at the handshake.
-	noCert, _ := ClientTLS(key(t), r.serverCert)
+	noCert, _ := outbox.ClientTLS(key(t), r.serverCert)
 	noCert.Certificates = nil
 	conn, err := tls.Dial("tcp", strings.TrimPrefix(r.url, "https://"), noCert)
 	if err == nil {
@@ -172,14 +173,14 @@ func TestOutboxUnknownClientRefusedAtTLS(t *testing.T) {
 func TestOutboxReplayRefused(t *testing.T) {
 	r := newRig(t, nil)
 	page := r.writePage(t, 1, "sealed-page")
-	tlsCfg, err := ClientTLS(r.relayKey, r.serverCert)
+	tlsCfg, err := outbox.ClientTLS(r.relayKey, r.serverCert)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tr := &http.Transport{TLSClientConfig: tlsCfg}
 	hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	signer, _ := sensorsig.NewSigner(r.relayKey)
-	req, _ := http.NewRequest(http.MethodGet, r.url+PathPrefix+page, nil)
+	req, _ := http.NewRequest(http.MethodGet, r.url+outbox.PathPrefix+page, nil)
 	if err := signer.Sign(req, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestOutboxReplayRefused(t *testing.T) {
 		t.Fatalf("replay: %d", code)
 	}
 	// Unsigned request from the pinned key: refused.
-	plain, _ := http.NewRequest(http.MethodGet, r.url+PathPrefix+page, nil)
+	plain, _ := http.NewRequest(http.MethodGet, r.url+outbox.PathPrefix+page, nil)
 	resp, err := hc.Do(plain)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +235,8 @@ func TestOutboxCannotReadKeyFiles(t *testing.T) {
 		signer, _ := sensorsig.NewSigner(r.relayKey)
 		req, _ := http.NewRequest(http.MethodGet, r.url+p, nil)
 		_ = signer.Sign(req, nil)
-		resp, err := c.hc.Transport.(*sensorsig.Transport).Base.RoundTrip(req)
+		tlsCfg, _ := outbox.ClientTLS(r.relayKey, r.serverCert)
+		resp, err := (&http.Transport{TLSClientConfig: tlsCfg}).RoundTrip(req)
 		if err != nil {
 			continue
 		}
@@ -275,7 +277,7 @@ func errString(err error) string {
 
 func TestServerConfigRefusals(t *testing.T) {
 	dir := t.TempDir()
-	pin, _ := Pin(key(t).Public())
+	pin, _ := outbox.Pin(key(t).Public())
 	good := ServerConfig{OutboxDir: filepath.Join(dir, "o"), InboxDir: filepath.Join(dir, "i"), TLSKey: key(t), ClientPins: []string{pin}}
 	for name, mut := range map[string]func(*ServerConfig){
 		"no pins":    func(c *ServerConfig) { c.ClientPins = nil },
@@ -289,11 +291,11 @@ func TestServerConfigRefusals(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	cert, _ := SelfSigned(key(t))
-	if _, err := NewClient(ClientConfig{URL: "http://x", Key: key(t), ServerCert: CertificateText(cert)}); err == nil {
+	cert, _ := outbox.SelfSigned(key(t))
+	if _, err := outbox.NewClient(outbox.ClientConfig{URL: "http://x", Key: key(t), ServerCert: outbox.CertificateText(cert)}); err == nil {
 		t.Error("plain http client accepted")
 	}
-	if _, err := NewClient(ClientConfig{URL: "https://x", Key: key(t), ServerCert: "nope"}); err == nil {
+	if _, err := outbox.NewClient(outbox.ClientConfig{URL: "https://x", Key: key(t), ServerCert: "nope"}); err == nil {
 		t.Error("bad server certificate accepted")
 	}
 }
@@ -301,8 +303,8 @@ func TestServerConfigRefusals(t *testing.T) {
 // A server whose key is not the pinned one is refused by the client.
 func TestClientRefusesUnpinnedServer(t *testing.T) {
 	r := newRig(t, nil)
-	otherCert, _ := SelfSigned(key(t))
-	c, err := NewClient(ClientConfig{URL: r.url, Key: r.relayKey, ServerCert: CertificateText(otherCert), Timeout: 5 * time.Second})
+	otherCert, _ := outbox.SelfSigned(key(t))
+	c, err := outbox.NewClient(outbox.ClientConfig{URL: r.url, Key: r.relayKey, ServerCert: outbox.CertificateText(otherCert), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,9 +329,9 @@ func TestOutboxAllowFrom(t *testing.T) {
 
 func TestSelfSignedIsStable(t *testing.T) {
 	k := key(t)
-	a, _ := SelfSigned(k)
-	b, _ := SelfSigned(k)
-	if CertificateText(a) != CertificateText(b) {
+	a, _ := outbox.SelfSigned(k)
+	b, _ := outbox.SelfSigned(k)
+	if outbox.CertificateText(a) != outbox.CertificateText(b) {
 		t.Fatal("the certificate changes between starts; a pinned relay would be locked out")
 	}
 }

@@ -1,4 +1,10 @@
-package outbox
+// Package outboxserver is the HTTPS outbox server (see package outbox for
+// the model): a separate process on the edge host that holds no link key.
+// It lives apart from the client so a sensor binary never links a
+// listener.
+//
+// Stability: Experimental (docs/STABILITY.md).
+package outboxserver
 
 import (
 	"context"
@@ -15,11 +21,9 @@ import (
 
 	"github.com/openctemio/contract/syncfeed"
 	"github.com/openctemio/sdk-go/pkg/mailbox"
+	"github.com/openctemio/sdk-go/pkg/mailbox/outbox"
 	"github.com/openctemio/sdk-go/pkg/sensorsig"
 )
-
-// PathPrefix is the URL path of objects: PathPrefix + name.
-const PathPrefix = "/v1/o/"
 
 // Defaults.
 const (
@@ -102,7 +106,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	pins := map[string]bool{}
 	for _, p := range cfg.ClientPins {
-		q, err := ParsePin(p)
+		q, err := outbox.ParsePin(p)
 		if err != nil {
 			return nil, err
 		}
@@ -138,7 +142,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		_ = out.Close()
 		return nil, err
 	}
-	cert, err := SelfSigned(cfg.TLSKey)
+	cert, err := outbox.SelfSigned(cfg.TLSKey)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +164,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 }
 
 // Certificate is the certificate the relay pins (CertificateText).
-func (s *Server) Certificate() string { return CertificateText(s.cert) }
+func (s *Server) Certificate() string { return outbox.CertificateText(s.cert) }
 
 // TLSConfig is the server's TLS configuration: TLS 1.3, a client
 // certificate required, and its key checked against the pins during the
@@ -181,7 +185,7 @@ func (s *Server) TLSConfig() *tls.Config {
 			for _, cert := range cs.PeerCertificates {
 				raw = append(raw, cert.Raw)
 			}
-			if _, err := peerKey(raw, s.pins); err != nil {
+			if _, err := outbox.PeerKey(raw, s.pins); err != nil {
 				s.fail(addr, "handshake: "+err.Error())
 				return err
 			}
@@ -329,12 +333,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, c := range r.TLS.PeerCertificates {
 		raw = append(raw, c.Raw)
 	}
-	pub, err := peerKey(raw, s.pins)
+	pub, err := outbox.PeerKey(raw, s.pins)
 	if err != nil {
 		unauthorized(w)
 		return
 	}
-	pin, _ := Pin(pub)
+	pin, _ := outbox.Pin(pub)
 	if !s.allow(pin) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 		return
@@ -356,7 +360,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unauthorized(w)
 		return
 	}
-	name, ok := strings.CutPrefix(r.URL.Path, PathPrefix)
+	name, ok := strings.CutPrefix(r.URL.Path, outbox.PathPrefix)
 	if !ok || r.URL.RawQuery != "" || !syncfeed.ValidName(name) {
 		http.NotFound(w, r)
 		return
