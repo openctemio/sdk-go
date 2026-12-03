@@ -132,6 +132,26 @@ func Run(t *testing.T, src edgesync.Source, opt Options) {
 			t.Fatalf("pull from the returned cursor: %v", err)
 		}
 	})
+	t.Run("idle scope reports nothing", func(t *testing.T) {
+		// The edge never pulls under an idle scope (edgesync.Idle). An
+		// adapter that is pulled anyway must still report nothing the
+		// scope filter would keep.
+		idle := *opt.Scope
+		idle.Exclusions = append(append([]string{}, opt.Scope.Roots...), opt.Scope.Ranges...)
+		idle.Active = nil
+		if !edgesync.Idle(&idle) {
+			t.Fatal("test scope is not idle")
+		}
+		b, _, err := src.Pull(ctx, edgesync.Run{Scope: &idle}, nil)
+		if err != nil {
+			return
+		}
+		for i, r := range b.Reports {
+			if f, _ := edgesync.FilterReport(&idle, r); f != nil && len(f.Assets) > 0 {
+				t.Errorf("report %d: %d assets survive an idle scope", i, len(f.Assets))
+			}
+		}
+	})
 	t.Run("passive run", func(t *testing.T) {
 		if _, _, err := src.Pull(ctx, edgesync.Run{Scope: opt.Scope}, nil); err != nil {
 			t.Fatalf("a passive run must work: %v", err)

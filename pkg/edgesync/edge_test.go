@@ -483,3 +483,55 @@ func TestPairCrashBeforeHelloIsRecoverable(t *testing.T) {
 		t.Fatal("a different hello must be refused")
 	}
 }
+
+type countingSource struct {
+	staticSource
+	pulls int
+}
+
+func (c *countingSource) Pull(ctx context.Context, r Run, cur []byte) (Batch, []byte, error) {
+	c.pulls++
+	return c.staticSource.Pull(ctx, r, cur)
+}
+
+func TestIdleScopeCallsNoAdapter(t *testing.T) {
+	ctx := context.Background()
+	p, e, edgeMB, relayMB, _ := pair(t)
+	p.writeScope(t, relayMB, scopeBody(t, func(in *syncfeed.ScopeInput) {
+		in.Roots, in.Ranges = []string{"example.com"}, []string{"203.0.113.0/24"}
+		in.Exclusions = []string{"example.com", "203.0.113.0/24"}
+		in.Active = nil
+		in.Plan.ActiveEveryS = 0
+	}))
+	if err := e.SyncScope(ctx, edgeMB); err != nil {
+		t.Fatal(err)
+	}
+	src := &countingSource{}
+	if _, err := e.Run(); !errors.Is(err, ErrNoScope) {
+		t.Fatalf("idle scope: Run = %v", err)
+	}
+	if _, err := e.Publish(ctx, edgeMB, src); !errors.Is(err, ErrNoScope) {
+		t.Fatalf("idle scope: Publish = %v", err)
+	}
+	if src.pulls != 0 {
+		t.Fatalf("adapter called %d times under an idle scope", src.pulls)
+	}
+}
+
+func TestIdleRules(t *testing.T) {
+	mk := func(roots, ranges, ex []string) *syncfeed.Scope {
+		return &syncfeed.Scope{Roots: roots, Ranges: ranges, Exclusions: ex}
+	}
+	if !Idle(mk([]string{"a.example.com"}, []string{"203.0.113.0/25"}, []string{"example.com", "203.0.113.0/24"})) {
+		t.Fatal("covered by parent exclusions must be idle")
+	}
+	if Idle(mk([]string{"example.com"}, nil, []string{"vpn.example.com"})) {
+		t.Fatal("a sub-exclusion does not idle the root")
+	}
+	if Idle(mk([]string{"example.com"}, []string{"203.0.113.0/24"}, []string{"example.com"})) {
+		t.Fatal("an uncovered range keeps the scope live")
+	}
+	if Idle(mk(nil, []string{"203.0.113.0/24"}, []string{"203.0.113.0/25"})) {
+		t.Fatal("a narrower exclusion does not cover the range")
+	}
+}
