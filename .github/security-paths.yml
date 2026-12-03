@@ -47,6 +47,8 @@ sensor-protocol:
   - pkg/client/transport_v3*.go
   - pkg/mailbox/**
   - pkg/edgesync/**
+  - pkg/sensorkit/edge*.go
+  - pkg/client/edgesync.go
 
 # Sensor-local policy: which targets a sensor refuses, scope limits.
 local-policy:
