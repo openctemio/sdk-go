@@ -10,6 +10,16 @@
 // the relay the reverse, neither may delete); this package also refuses
 // the other side's names before sending anything.
 //
+// Create-once relies on the store honouring If-None-Match: *. A store that
+// ignores the header overwrites an existing object silently and Create
+// then reports success; use a store that supports conditional writes (AWS
+// S3, and the S3-compatible stores that implement it) and verify with a
+// test bucket before relying on it.
+//
+// A Get that finds no object needs s3:ListBucket on the side's prefix to
+// answer 404; without it the store answers 403, which Get reports as
+// ErrAccessDenied.
+//
 // Requests are signed with AWS Signature Version 4. Endpoints must be
 // https unless AllowHTTP is set (tests). Requests go through the SSRF-safe
 // client by default; an on-premises object store at a private address
@@ -155,6 +165,11 @@ func (b *Box) do(ctx context.Context, method, name string, body []byte, hdr http
 	return b.client.Do(req)
 }
 
+// ErrAccessDenied: the store refused the request (HTTP 401 or 403). It is
+// distinct from mailbox.ErrNotFound so a credential or bucket-policy
+// problem is reported, not mistaken for an empty mailbox.
+var ErrAccessDenied = errors.New("s3box: access denied (check credentials and bucket policy)")
+
 // statusErr maps a failed response to an error that carries no response
 // body (the body is the store's, not ours to log).
 func statusErr(op string, code int) error {
@@ -176,9 +191,11 @@ func (b *Box) Get(ctx context.Context, name string) ([]byte, error) {
 		return mailbox.ReadAllLimited(resp.Body)
 	case http.StatusNotFound:
 		return nil, mailbox.ErrNotFound
-	case http.StatusForbidden:
-		// Without list permission a missing key answers 403.
-		return nil, mailbox.ErrNotFound
+	case http.StatusForbidden, http.StatusUnauthorized:
+		// A 403 is never read as "not found": it hides wrong or expired
+		// credentials. Grant the side s3:ListBucket on its prefix so a
+		// missing key answers 404.
+		return nil, ErrAccessDenied
 	}
 	return nil, statusErr("get", resp.StatusCode)
 }

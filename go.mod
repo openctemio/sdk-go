@@ -10,7 +10,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/openctemio/contract v1.6.1-0.20261112042759-cf68d4ca7454
-	github.com/openctemio/contract/syncfeed v0.0.0-20261202042438-198d1cc24a65
+	github.com/openctemio/contract/syncfeed v0.0.0-20261203050518-76aa4b6c7dc4
 	github.com/openctemio/ctis/v2 v2.0.4
 	github.com/openctemio/ctis/v2/interop/csaf v0.1.0
 	github.com/openctemio/ctis/v2/interop/cyclonedx v0.1.0
