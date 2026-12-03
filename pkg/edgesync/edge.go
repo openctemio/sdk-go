@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/openctemio/contract/syncfeed"
@@ -366,14 +368,54 @@ func (e *Edge) wipe() error {
 	return ErrRevoked
 }
 
-// Run returns the run a source may do now, or ErrNoScope. After the scope
+// Idle reports whether a scope leaves nothing to do: every root and every
+// range is also covered by an exclusion. The platform seals such a scope
+// when a tenant's scope is emptied; the edge then does no passive or active
+// work and calls no adapter.
+func Idle(s *syncfeed.Scope) bool {
+	if s == nil || len(s.Roots)+len(s.Ranges) == 0 {
+		return true
+	}
+	for _, r := range s.Roots {
+		covered := false
+		for _, x := range s.Exclusions {
+			if r == x || strings.HasSuffix(r, "."+x) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	for _, r := range s.Ranges {
+		pr, err := netip.ParsePrefix(r)
+		if err != nil {
+			return false
+		}
+		covered := false
+		for _, x := range s.Exclusions {
+			if px, err := netip.ParsePrefix(x); err == nil && px.Bits() <= pr.Bits() && px.Contains(pr.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+// Run returns the run a source may do now, or ErrNoScope (also for an idle
+// scope, see Idle). After the scope
 // expires only passive work continues, and only for ExpiryGrace; then Run
 // returns ErrScopeExpired.
 func (e *Edge) Run() (Run, error) {
 	if !e.Paired() {
 		return Run{}, ErrNotPaired
 	}
-	if e.scope == nil {
+	if e.scope == nil || Idle(e.scope) {
 		return Run{}, ErrNoScope
 	}
 	expired := !e.now().Before(e.scope.ExpiresAt)
