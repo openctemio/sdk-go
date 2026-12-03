@@ -126,3 +126,14 @@ func TestS3ConfigRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestS3GetForbiddenIsNotNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer srv.Close()
+	b := newBox(t, srv, syncfeed.WriterPlatform)
+	l, _ := syncfeed.NewLinkID()
+	_, err := b.Get(context.Background(), syncfeed.ObjectName(syncfeed.Address{Kind: syncfeed.KindPage, Link: l, Seq: 1}))
+	if !errors.Is(err, ErrAccessDenied) || errors.Is(err, mailbox.ErrNotFound) {
+		t.Fatalf("403 must be ErrAccessDenied, got %v", err)
+	}
+}
