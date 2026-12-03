@@ -29,7 +29,18 @@ var (
 	ErrNoScope = errors.New("edgesync: no scope document in force")
 	// ErrPaired: the edge already has a link; unpair first.
 	ErrPaired = errors.New("edgesync: already paired")
+	// ErrScopeExpired: the scope document expired more than ExpiryGrace
+	// ago and no newer one arrived; the edge stops all work.
+	ErrScopeExpired = errors.New("edgesync: scope expired, all work stopped")
 )
+
+// ExpiryGrace is how long after a scope document's expiry the edge may
+// still do passive work (publish what its sources saw) while it waits for
+// a renewed document. Active checks stop at the expiry itself. After the
+// grace nothing runs: a link nobody renews for a day is treated as
+// abandoned, and the edge must not keep touching the network or the
+// mailbox for a scope the platform no longer stands behind.
+const ExpiryGrace = 24 * time.Hour
 
 // state is what the edge keeps between runs (state.json, 0600). The keys
 // are in their own files.
@@ -234,17 +245,21 @@ func (e *Edge) Pair(ctx context.Context, mb mailbox.Mailbox, code string) (strin
 	if err != nil {
 		return "", err
 	}
-	if err := mb.Create(ctx, syncfeed.ObjectName(syncfeed.Address{Kind: syncfeed.KindHello, Link: off.Link, Seq: 1}), hello); err != nil {
-		return "", fmt.Errorf("edgesync: hello: %w", err)
-	}
-	if err := writeFile(filepath.Join(e.dir, "sign.key"), sign.Seed()); err != nil {
-		return "", err
-	}
+	// Keys, state and the sealed hello reach the disk before the hello
+	// goes to the mailbox: the hello is create-once, so a crash between
+	// the two must leave something that can finish the job. flushHello
+	// resends it (SyncScope does so first).
 	db, err := dec.Bytes()
 	if err != nil {
 		return "", err
 	}
+	if err := writeFile(filepath.Join(e.dir, "sign.key"), sign.Seed()); err != nil {
+		return "", err
+	}
 	if err := writeFile(filepath.Join(e.dir, "enc.key"), db); err != nil {
+		return "", err
+	}
+	if err := writeFile(filepath.Join(e.dir, "hello.obj"), hello); err != nil {
 		return "", err
 	}
 	st := &state{Link: off.Link.String(), PlatformSign: off.SignKey, PlatformEnc: off.EncKey.Bytes(), FirstRetained: 1}
@@ -254,7 +269,37 @@ func (e *Edge) Pair(ctx context.Context, mb mailbox.Mailbox, code string) (strin
 	if err := e.save(); err != nil {
 		return "", err
 	}
+	if err := e.flushHello(ctx, mb); err != nil {
+		return "", fmt.Errorf("edgesync: hello (saved, retried on the next sync): %w", err)
+	}
 	return syncfeed.PairingCheck(off.Link, off.SignKey, off.EncKey, sign.Public(), dec.Public()), nil
+}
+
+// flushHello writes a saved hello (hello.obj) to the mailbox. The same
+// object already there counts as done; another one means a second edge
+// answered the offer.
+func (e *Edge) flushHello(ctx context.Context, mb mailbox.Mailbox) error {
+	p := filepath.Join(e.dir, "hello.obj")
+	obj, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	name := syncfeed.ObjectName(syncfeed.Address{Kind: syncfeed.KindHello, Link: e.link, Seq: 1})
+	err = mb.Create(ctx, name, obj)
+	if errors.Is(err, mailbox.ErrExists) {
+		existing, gerr := mb.Get(ctx, name)
+		if gerr != nil || !bytes.Equal(existing, obj) {
+			return errors.New("edgesync: a different hello exists for this link (another edge answered the offer?)")
+		}
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(p)
 }
 
 // Scope returns the scope document in force, or nil.
@@ -267,6 +312,9 @@ func (e *Edge) Scope() *syncfeed.Scope { return e.scope }
 func (e *Edge) SyncScope(ctx context.Context, mb mailbox.Mailbox) error {
 	if !e.Paired() {
 		return ErrNotPaired
+	}
+	if err := e.flushHello(ctx, mb); err != nil {
+		return err
 	}
 	keys := []*syncfeed.DecryptionKey{e.dec}
 	for range 64 {
@@ -310,7 +358,7 @@ func (e *Edge) SyncScope(ctx context.Context, mb mailbox.Mailbox) error {
 }
 
 func (e *Edge) wipe() error {
-	for _, f := range []string{"sign.key", "enc.key", "state.json", "pending.obj"} {
+	for _, f := range []string{"sign.key", "enc.key", "state.json", "pending.obj", "hello.obj"} {
 		_ = os.Remove(filepath.Join(e.dir, f))
 	}
 	e.st, e.scope, e.sign, e.dec, e.peer, e.to = nil, nil, nil, nil, nil, nil
@@ -318,7 +366,9 @@ func (e *Edge) wipe() error {
 	return ErrRevoked
 }
 
-// Run returns the run a source may do now, or ErrNoScope.
+// Run returns the run a source may do now, or ErrNoScope. After the scope
+// expires only passive work continues, and only for ExpiryGrace; then Run
+// returns ErrScopeExpired.
 func (e *Edge) Run() (Run, error) {
 	if !e.Paired() {
 		return Run{}, ErrNotPaired
@@ -327,6 +377,9 @@ func (e *Edge) Run() (Run, error) {
 		return Run{}, ErrNoScope
 	}
 	expired := !e.now().Before(e.scope.ExpiresAt)
+	if !e.now().Before(e.scope.ExpiresAt.Add(ExpiryGrace)) {
+		return Run{}, ErrScopeExpired
+	}
 	return Run{Scope: e.scope, Active: !expired && e.scope.Plan.ActiveEveryS > 0 && len(e.scope.Active) > 0, Snapshot: e.scope.Resync}, nil
 }
 
