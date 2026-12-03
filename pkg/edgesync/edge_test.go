@@ -419,3 +419,67 @@ func TestManifestAndMapping(t *testing.T) {
 		t.Error("short fingerprint")
 	}
 }
+
+func TestHardStopAfterExpiryGrace(t *testing.T) {
+	ctx := context.Background()
+	p, e, edgeMB, relayMB, dir := pair(t)
+	p.writeScope(t, relayMB, scopeBody(t, nil))
+	if err := e.SyncScope(ctx, edgeMB); err != nil {
+		t.Fatal(err)
+	}
+	exp := e.Scope().ExpiresAt
+	at := func(d time.Time) *Edge {
+		x, err := Open(dir, "0.1.0", func() time.Time { return d })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	if r, err := at(exp.Add(time.Hour)).Run(); err != nil || r.Active {
+		t.Fatalf("inside grace: passive only, got %v %v", r.Active, err)
+	}
+	e2 := at(exp.Add(ExpiryGrace))
+	if _, err := e2.Run(); !errors.Is(err, ErrScopeExpired) {
+		t.Fatalf("after grace Run must stop: %v", err)
+	}
+	if _, err := e2.Publish(ctx, edgeMB, &staticSource{}); !errors.Is(err, ErrScopeExpired) {
+		t.Fatalf("after grace Publish must stop: %v", err)
+	}
+}
+
+func TestPairCrashBeforeHelloIsRecoverable(t *testing.T) {
+	ctx := context.Background()
+	p, _, edgeMB, relayMB, dir := pair(t)
+	// Simulate: keys saved, hello never reached the mailbox.
+	hello, err := os.ReadFile(filepath.Join(dir, "hello.obj"))
+	if err == nil {
+		t.Fatalf("hello.obj must be removed once the hello is written, found %d bytes", len(hello))
+	}
+	e := func() *Edge {
+		x, err := Open(dir, "0.1.0", func() time.Time { return t0 })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}()
+	name := syncfeed.ObjectName(syncfeed.Address{Kind: syncfeed.KindHello, Link: p.link, Seq: 1})
+	obj, err := edgeMB.Get(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put the file back as a crash would have left it; the hello is
+	// already in the mailbox, so the retry accepts the identical object.
+	_ = os.WriteFile(filepath.Join(dir, "hello.obj"), obj, 0o600)
+	p.writeScope(t, relayMB, scopeBody(t, nil))
+	if err := e.SyncScope(ctx, edgeMB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hello.obj")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("hello.obj not cleared")
+	}
+	// A different hello under the name is refused.
+	_ = os.WriteFile(filepath.Join(dir, "hello.obj"), []byte("other"), 0o600)
+	if err := e.SyncScope(ctx, edgeMB); err == nil {
+		t.Fatal("a different hello must be refused")
+	}
+}
