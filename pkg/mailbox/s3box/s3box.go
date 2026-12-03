@@ -10,7 +10,7 @@
 // the relay the reverse, neither may delete); this package also refuses
 // the other side's names before sending anything.
 //
-// Create-once relies on the store honouring If-None-Match: *. A store that
+// Create-once relies on the store honoring If-None-Match: *. A store that
 // ignores the header overwrites an existing object silently and Create
 // then reports success; use a store that supports conditional writes (AWS
 // S3, and the S3-compatible stores that implement it) and verify with a
