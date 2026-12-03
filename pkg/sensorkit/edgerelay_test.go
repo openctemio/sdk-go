@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openctemio/contract/syncfeed"
+	"github.com/openctemio/sdk-go/pkg/client"
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/edgesync"
 	"github.com/openctemio/sdk-go/pkg/mailbox"
@@ -110,5 +111,29 @@ func TestLoadEdgeMailboxes(t *testing.T) {
 	unknown := write("unknown.json", `{"mailboxes":{},"token":"x"}`, 0o600)
 	if _, err := LoadEdgeMailboxes(unknown, syncfeed.WriterPlatform); err == nil {
 		t.Fatal("unknown member accepted")
+	}
+}
+
+type otherSync struct{}
+
+func (otherSync) Execute(context.Context, *core.Command) (*core.CommandExecutionResult, error) {
+	return nil, nil
+}
+
+func TestServeEdgeRelayKeepsAnExistingConnectorSyncHandler(t *testing.T) {
+	mb, _ := mailbox.OpenDir(t.TempDir(), syncfeed.WriterPlatform)
+	boxes := map[string]mailbox.Mailbox{"e": mb}
+	k := &Kit{handlers: map[string]core.CommandExecutor{}, client: &client.Client{}}
+	own := otherSync{}
+	k.HandleCommand("connector_sync", own)
+	if k.ServeEdgeRelay(boxes) {
+		t.Fatal("ServeEdgeRelay must not replace a handler the host registered")
+	}
+	if k.handlers["connector_sync"] != core.CommandExecutor(own) {
+		t.Fatal("host handler was replaced")
+	}
+	k2 := &Kit{handlers: map[string]core.CommandExecutor{}, client: &client.Client{}}
+	if !k2.ServeEdgeRelay(boxes) {
+		t.Fatal("relay not served on a clean kit")
 	}
 }
