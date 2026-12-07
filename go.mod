@@ -11,11 +11,11 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/openctemio/contract v1.6.1-0.20261112042759-cf68d4ca7454
 	github.com/openctemio/contract/syncfeed v0.0.0-20261203050518-76aa4b6c7dc4
-	github.com/openctemio/ctis/v2 v2.0.4
+	github.com/openctemio/ctis/v2 v2.0.5
 	github.com/openctemio/ctis/v2/interop/csaf v0.1.0
 	github.com/openctemio/ctis/v2/interop/cyclonedx v0.1.0
 	github.com/openctemio/ctis/v2/interop/openvex v0.1.0
-	github.com/openctemio/ctis/v2/interop/sarif v0.1.0
+	github.com/openctemio/ctis/v2/interop/sarif v0.2.0
 	github.com/openctemio/ctis/v2/interop/spdx v0.1.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
