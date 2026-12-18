@@ -30,6 +30,32 @@ const (
 	breakerBase      = 30 * time.Second
 	breakerMax       = 10 * time.Minute
 	breakerJitter    = 0.2
+	// soloBreakerBase and soloBreakerMax apply when the endpoint is the
+	// pool's only usable one: with no other endpoint to fail over to, a
+	// long open breaker turns a short proxy outage into a gap on every
+	// connection in that window, so it half-opens after a few seconds.
+	soloBreakerBase = 3 * time.Second
+	soloBreakerMax  = 30 * time.Second
+)
+
+// Transient proxy failures: a connection the proxy failed to set up (down,
+// not a target's answer, not our credentials) is tried once more through
+// the same endpoint after a short random pause before it counts as a
+// failure of the endpoint. Only the second failure counts towards the
+// breaker and the endpoint's score.
+const (
+	retryPauseMin = 200 * time.Millisecond
+	retryPauseMax = 500 * time.Millisecond
+)
+
+// Holding a connection while no endpoint is usable: when every endpoint's
+// breaker is open (or its one half-open probe is in flight) and one is due
+// again soon, the connection waits for it rather than failing at once. The
+// wait ends at the caller's deadline and at holdMax in all; a connection
+// that would wait longer fails now, as before (never direct).
+const (
+	holdMax  = 10 * time.Second
+	holdPoll = 100 * time.Millisecond
 )
 
 // replyTimeoutLimit is the number of distinct target addresses whose
@@ -85,6 +111,8 @@ type Options struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	now    func() time.Time
 	jitter func() float64 // in [0, 1)
+	// sleep waits d or until ctx ends (a retry pause, a hold).
+	sleep func(ctx context.Context, d time.Duration) error
 	// rand draws the first pick of a sticky slot, in [0, 1).
 	rand func() float64
 }
@@ -162,6 +190,9 @@ func New(cfg Config, opts Options) (*Pool, error) {
 	if opts.rand == nil {
 		opts.rand = rand.Float64
 	}
+	if opts.sleep == nil {
+		opts.sleep = sleepCtx
+	}
 	p := &Pool{cfg: cfg, opts: opts, state: make([]endpointState, len(cfg.Endpoints)),
 		slots: map[string]int{}, sem: make([]chan struct{}, len(cfg.Endpoints))}
 	for i, e := range cfg.Endpoints {
@@ -228,6 +259,32 @@ func (p *Pool) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 	if egress.TargetScopedByName(ctx) && validName(host) && len(host) <= maxSOCKSName {
 		name = host
 	}
+	held := time.Duration(0)
+	for {
+		c, last, err := p.dialOnce(ctx, host, name, target)
+		if c != nil || err != nil {
+			return c, err
+		}
+		if last != nil {
+			// Every usable endpoint is down or refused our credentials:
+			// the connection fails, never direct.
+			last.Final = true
+			return nil, last
+		}
+		// No endpoint was usable: each one's breaker is open or its probe
+		// is in flight. Wait for the first one due, when that is soon.
+		d, ok := p.holdFor(ctx, held)
+		if !ok || p.opts.sleep(ctx, d) != nil {
+			return nil, &egress.UpstreamError{Class: egress.ClassProxyDown, Final: true, Err: ErrNoEndpoint}
+		}
+		held += d
+	}
+}
+
+// dialOnce tries the endpoints in the host's order once. It returns the
+// connection, or the error to give the caller, or neither: then last is
+// the failure of the endpoints tried (nil when none was usable).
+func (p *Pool) dialOnce(ctx context.Context, host, name string, target netip.AddrPort) (net.Conn, *egress.UpstreamError, error) {
 	var last *egress.UpstreamError
 	order, slot := p.order(host)
 	for _, i := range order {
@@ -241,20 +298,24 @@ func (p *Pool) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 			if probe {
 				p.release(i)
 			}
-			return nil, &egress.UpstreamError{Class: egress.ClassProxyDown, Endpoint: e.ID, Final: true, Err: err}
+			return nil, nil, &egress.UpstreamError{Class: egress.ClassProxyDown, Endpoint: e.ID, Final: true, Err: err}
 		}
 		byName := ""
 		if e.Scheme == SchemeSOCKS5H {
 			byName = name
 		}
-		actx, cancel := context.WithTimeout(ctx, p.opts.AttemptTimeout)
 		start := p.opts.now()
-		c, err := p.tunnel(actx, &e, target, byName)
-		cancel()
+		c, err := p.attempt(ctx, &e, target, byName)
+		if err != nil && transient(err) && !callerDone(ctx) && p.opts.sleep(ctx, p.retryPause()) == nil {
+			// The proxy failed to set the connection up: once more
+			// through the same endpoint before it counts.
+			start = p.opts.now()
+			c, err = p.attempt(ctx, &e, target, byName)
+		}
 		if err == nil {
 			p.observe(i, probe, "", false, target.Addr(), p.opts.now().Sub(start), "")
 			p.keepSlot(host, slot, i)
-			return withRelease(c, release), nil
+			return withRelease(c, release), nil, nil
 		}
 		release()
 		class, cause, replyTimeout := egress.ClassProxyDown, err, false
@@ -269,7 +330,7 @@ func (p *Pool) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 			if probe {
 				p.release(i)
 			}
-			return nil, &egress.UpstreamError{Class: class, Endpoint: e.ID, Final: true, Err: cause}
+			return nil, nil, &egress.UpstreamError{Class: class, Endpoint: e.ID, Final: true, Err: cause}
 		}
 		class = p.observe(i, probe, class, replyTimeout, target.Addr(), 0, err.Error())
 		// A connection by name is decided for every address of the target:
@@ -283,16 +344,87 @@ func (p *Pool) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 		// the job and reported). A target's answer is the same through any
 		// proxy and is never retried through another one.
 		if class != egress.ClassProxyDown && class != egress.ClassProxyAuth {
-			return nil, last
+			return nil, nil, last
 		}
 	}
-	if last == nil {
-		return nil, &egress.UpstreamError{Class: egress.ClassProxyDown, Final: true, Err: ErrNoEndpoint}
+	if last == nil && len(order) == 0 {
+		// Every endpoint refused our credentials: nothing to wait for.
+		return nil, nil, &egress.UpstreamError{Class: egress.ClassProxyDown, Final: true, Err: ErrNoEndpoint}
 	}
-	// Every usable endpoint is down or refused our credentials: the
-	// connection fails, never direct.
-	last.Final = true
-	return nil, last
+	return nil, last, nil
+}
+
+// attempt is one try through endpoint e, bounded by AttemptTimeout.
+func (p *Pool) attempt(ctx context.Context, e *Endpoint, target netip.AddrPort, byName string) (net.Conn, error) {
+	actx, cancel := context.WithTimeout(ctx, p.opts.AttemptTimeout)
+	defer cancel()
+	return p.tunnel(actx, e, target, byName)
+}
+
+// transient reports whether a failed attempt is worth one more try through
+// the same endpoint: the proxy failed to set the connection up (refused,
+// reset, closed, a garbled or failing reply). Not a target's answer, not
+// our credentials, and not a CONNECT reply that never came: that one has
+// already waited AttemptTimeout, and whether it is about the proxy or the
+// target is decided by observe.
+func transient(err error) bool {
+	var ae *attemptError
+	if errors.As(err, &ae) {
+		return ae.class == egress.ClassProxyDown && !ae.replyTimeout
+	}
+	return true
+}
+
+// retryPause is the pause before a transient retry, in
+// [retryPauseMin, retryPauseMax).
+func (p *Pool) retryPause() time.Duration {
+	return retryPauseMin + time.Duration(p.opts.jitter()*float64(retryPauseMax-retryPauseMin))
+}
+
+// holdFor is how long a connection that found no usable endpoint waits
+// before it tries again, having waited held already: until the first
+// endpoint whose breaker is due to half-open, or holdPoll while a probe is
+// in flight. ok is false when the connection should fail now: no endpoint
+// will be usable (all refused our credentials), the wait would pass the
+// caller's deadline, or holdMax in all.
+func (p *Pool) holdFor(ctx context.Context, held time.Duration) (time.Duration, bool) {
+	p.mu.Lock()
+	now := p.opts.now()
+	best, any := time.Duration(0), false
+	for i := range p.state {
+		s := &p.state[i]
+		if s.authFailed {
+			continue
+		}
+		d := holdPoll
+		if !s.probing && !s.openUntil.IsZero() {
+			d = max(s.openUntil.Sub(now), 0)
+		}
+		if !any || d < best {
+			best, any = d, true
+		}
+	}
+	p.mu.Unlock()
+	if !any || held+best > holdMax {
+		return 0, false
+	}
+	best = max(best, time.Millisecond)
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Add(best).Before(dl) {
+		return 0, false
+	}
+	return best, true
+}
+
+// sleepCtx waits d, or until ctx ends (its error).
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // callerDone reports whether the caller's context has ended, its deadline
@@ -603,16 +735,33 @@ func (p *Pool) observe(i int, wasProbe bool, class string, replyTimeout bool, ta
 	}
 	s.consecutive++
 	if wasProbe || s.consecutive >= breakerThreshold {
+		base, ceil := breakerBase, breakerMax
+		if p.soloLocked(i) {
+			base, ceil = soloBreakerBase, soloBreakerMax
+		}
 		switch {
 		case s.backoff == 0:
-			s.backoff = breakerBase
+			s.backoff = base
 		case wasProbe:
-			s.backoff = min(2*s.backoff, breakerMax)
+			s.backoff = min(2*s.backoff, ceil)
 		}
+		s.backoff = min(s.backoff, ceil)
 		j := 1 + breakerJitter*(2*p.opts.jitter()-1)
 		s.openUntil = p.opts.now().Add(time.Duration(float64(s.backoff) * j))
 	}
 	return class
+}
+
+// soloLocked reports whether endpoint i is the pool's only endpoint that
+// may still carry traffic (the others refused our credentials). Called with
+// p.mu held.
+func (p *Pool) soloLocked(i int) bool {
+	for j := range p.state {
+		if j != i && !p.state[j].authFailed {
+			return false
+		}
+	}
+	return true
 }
 
 // Report is the body of the job's egress report (POST

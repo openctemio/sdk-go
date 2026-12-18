@@ -1030,9 +1030,19 @@ arguments or environment:
   no route; CONNECT 504 or SOCKS general failure: timeout; SOCKS
   connection refused: port closed) is recorded as the target's reach, as
   on the direct path, without the proxy's address.
+- A connection the proxy failed to set up (refused, reset, a broken
+  reply; not a target's answer, not a proxy authentication failure, not a
+  CONNECT reply that never came) is tried once more through the same
+  endpoint after a random 200 to 500 ms pause; only a second failure counts
+  against the endpoint. The retry goes to the same, already checked
+  address: it never widens where a connection can go.
 - Each endpoint has a breaker local to the job (3 consecutive proxy
-  failures: 30 s, doubling to 10 min, with jitter, then one probe) and
+  failures: 30 s, doubling to 10 min, with jitter, then one probe; 3 s
+  doubling to 30 s when it is the pool's only usable endpoint) and
   counters the sensor reports at the end of the job (`egress-report`).
+  While every endpoint's breaker is open, a connection waits for the first
+  one due to half-open, at most 10 s and never past its own dial deadline;
+  after that it fails (a coverage gap), never direct.
   The platform computes health and the weights; the sensor uses them.
 - Endpoint addresses are checked in the job and again at every dial for
   each address a host name resolves to: loopback, link-local, cloud
@@ -1065,8 +1075,9 @@ reports `egress.upstream@1` only when its tasks run confined
 
 A `direct-only` sensor reports the marker `egress.host-direct@1` (not for a
 shared sensor): the platform then runs its scans direct and shows the path
-as set on the sensor host, unless the organization requires a proxy, in
-which case its jobs wait with a stated reason.
+as set on the sensor host when it only inherits the organization's default
+pool. When a pool is chosen for that sensor itself, its jobs wait with a
+stated reason; they never run direct.
 
 Validate jobs (finding re-checks) leave through the job's pool like scans:
 the sensor reports `egress.validate@1` when its tasks run confined and the

@@ -329,6 +329,9 @@ func newTestPool(t *testing.T, cfg Config, n *netmap, mod ...func(*Options)) *Po
 	t.Helper()
 	opts := Options{Key: "job-1", dialer: n.dial, lookup: func(context.Context, string) ([]netip.Addr, error) {
 		return nil, errors.New("no lookup in this test")
+	}, sleep: func(ctx context.Context, _ time.Duration) error {
+		// No real pause in tests: a retry pause or a hold only yields.
+		return ctx.Err()
 	}}
 	for _, m := range mod {
 		m(&opts)
