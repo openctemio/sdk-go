@@ -143,8 +143,8 @@ func TestProxyDownFailoverIsBoundedByEndpoints(t *testing.T) {
 	if ue.Class != egress.ClassProxyDown || !ue.Final {
 		t.Fatalf("got %+v", ue)
 	}
-	if got := n.total(); got != 3 {
-		t.Fatalf("%d attempts, want exactly 3 (one per endpoint)", got)
+	if got := n.total(); got != 6 {
+		t.Fatalf("%d attempts, want exactly 6 (one per endpoint and one retry each)", got)
 	}
 	if n.count("203.0.113.7:443") != 0 {
 		t.Fatal("the target was dialed directly")
@@ -396,10 +396,13 @@ func TestPriorityOrderIsHonored(t *testing.T) {
 }
 
 func TestBreakerOpensAndHalfOpens(t *testing.T) {
+	// Two endpoints, both down: the general breaker (30 s, doubling to
+	// 10 min). The hold never waits that long, so an open breaker fails
+	// the connection at once.
 	now := time.Unix(1_000_000, 0)
 	n := newNetmap()
 	p := newTestPool(t, Config{Mode: ModePool, PoolID: "p", AppliesTo: AppliesAll,
-		Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1)}}, n, func(o *Options) {
+		Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1), ep("b", SchemeHTTP, "10.0.0.2", 1)}}, n, func(o *Options) {
 		o.now = func() time.Time { return now }
 		o.jitter = func() float64 { return 0.5 } // no jitter
 	})
@@ -410,33 +413,36 @@ func TestBreakerOpensAndHalfOpens(t *testing.T) {
 	for range 3 {
 		_ = dial()
 	}
-	if n.total() != 3 {
+	// Three connections, two endpoints, an attempt and a retry each.
+	if n.total() != 12 {
 		t.Fatalf("%d dials", n.total())
 	}
 	// Open: no attempt at all.
-	if err := dial(); !errors.Is(err, ErrNoEndpoint) || n.total() != 3 {
+	if err := dial(); !errors.Is(err, ErrNoEndpoint) || n.total() != 12 {
 		t.Fatalf("breaker not open: %v, %d dials", err, n.total())
 	}
 	now = now.Add(29 * time.Second)
 	_ = dial()
-	if n.total() != 3 {
+	if n.total() != 12 {
 		t.Fatal("breaker closed early")
 	}
-	// Half-open: one probe; it fails, the back-off doubles to 60 s.
+	// Half-open: one probe per endpoint (and its retry); they fail, the
+	// back-off doubles to 60 s.
 	now = now.Add(2 * time.Second)
 	_ = dial()
-	if n.total() != 4 {
+	if n.total() != 16 {
 		t.Fatalf("no probe: %d dials", n.total())
 	}
 	now = now.Add(59 * time.Second)
 	_ = dial()
-	if n.total() != 4 {
+	if n.total() != 16 {
 		t.Fatal("back-off did not double")
 	}
 	// The proxy is back: the probe succeeds and the breaker closes.
 	target := echoServer(t)
 	tp := httpProxy(t, 200, "", "", "")
 	n.add("10.0.0.1:1", tp.addr())
+	n.add("10.0.0.2:1", tp.addr())
 	now = now.Add(2 * time.Second)
 	c, err := p.Dial(context.Background(), "tcp", target.String())
 	if err != nil {
@@ -450,20 +456,57 @@ func TestBreakerOpensAndHalfOpens(t *testing.T) {
 	_ = c.Close()
 }
 
+func TestSoloEndpointBreakerHalfOpensSoon(t *testing.T) {
+	// The pool's only endpoint: the breaker opens for 3 s, doubling to
+	// 30 s at most, so a short outage does not stop the job for long.
+	now := time.Unix(1_000_000, 0)
+	n := newNetmap()
+	p := newTestPool(t, Config{Mode: ModePool, PoolID: "p", AppliesTo: AppliesAll,
+		Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1)}}, n, func(o *Options) {
+		o.now = func() time.Time { return now }
+		o.jitter = func() float64 { return 0.5 }
+	})
+	for range 3 {
+		_, _ = p.Dial(context.Background(), "tcp", "203.0.113.7:443")
+	}
+	if n.total() != 6 {
+		t.Fatalf("%d dials, want 6 (3 connections, a retry each)", n.total())
+	}
+	if d := p.state[0].openUntil.Sub(now); d != soloBreakerBase {
+		t.Fatalf("open for %v, want %v", d, soloBreakerBase)
+	}
+	for range 10 {
+		now = p.state[0].openUntil
+		_, _ = p.Dial(context.Background(), "tcp", "203.0.113.7:443")
+	}
+	if b := p.state[0].backoff; b != soloBreakerMax {
+		t.Fatalf("back-off %v, want %v", b, soloBreakerMax)
+	}
+}
+
 func TestBreakerJitterBounds(t *testing.T) {
-	for _, j := range []float64{0, 0.999} {
-		now := time.Unix(1_000_000, 0)
-		p := newTestPool(t, Config{Mode: ModePool, PoolID: "p", AppliesTo: AppliesAll,
-			Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1)}}, newNetmap(), func(o *Options) {
-			o.now = func() time.Time { return now }
-			o.jitter = func() float64 { return j }
-		})
-		for range 3 {
-			_, _ = p.Dial(context.Background(), "tcp", "203.0.113.7:443")
-		}
-		d := p.state[0].openUntil.Sub(now)
-		if d < 24*time.Second || d > 36*time.Second {
-			t.Fatalf("open for %v, want 30s ±20%%", d)
+	for _, tc := range []struct {
+		endpoints []Endpoint
+		base      time.Duration
+	}{
+		{[]Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1), ep("b", SchemeHTTP, "10.0.0.2", 1)}, breakerBase},
+		{[]Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1)}, soloBreakerBase},
+	} {
+		for _, j := range []float64{0, 0.999} {
+			now := time.Unix(1_000_000, 0)
+			p := newTestPool(t, Config{Mode: ModePool, PoolID: "p", AppliesTo: AppliesAll,
+				Endpoints: tc.endpoints}, newNetmap(), func(o *Options) {
+				o.now = func() time.Time { return now }
+				o.jitter = func() float64 { return j }
+			})
+			for range 3 {
+				_, _ = p.Dial(context.Background(), "tcp", "203.0.113.7:443")
+			}
+			d := p.state[0].openUntil.Sub(now)
+			lo, hi := time.Duration(float64(tc.base)*0.8), time.Duration(float64(tc.base)*1.2)
+			if d < lo || d > hi {
+				t.Fatalf("open for %v, want %v ±20%%", d, tc.base)
+			}
 		}
 	}
 }
@@ -471,7 +514,7 @@ func TestBreakerJitterBounds(t *testing.T) {
 func TestBreakerBackoffCapsAtTenMinutes(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	p := newTestPool(t, Config{Mode: ModePool, PoolID: "p", AppliesTo: AppliesAll,
-		Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1)}}, newNetmap(), func(o *Options) {
+		Endpoints: []Endpoint{ep("a", SchemeHTTP, "10.0.0.1", 1), ep("b", SchemeHTTP, "10.0.0.2", 1)}}, newNetmap(), func(o *Options) {
 		o.now = func() time.Time { return now }
 		o.jitter = func() float64 { return 0.5 }
 	})

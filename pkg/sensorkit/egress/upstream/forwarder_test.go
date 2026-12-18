@@ -126,11 +126,11 @@ func TestForwarderPassesTheTargetHostAndStopsOnProxyFailure(t *testing.T) {
 		t.Fatal("tunnel up with every endpoint down")
 	}
 	// One Dial (the second address is not tried after the pool gave up),
-	// two endpoint attempts.
+	// two endpoints, each tried twice (one transient retry).
 	if len(hosts) != 1 || hosts[0] != "app.example" {
 		t.Fatalf("dials %v", hosts)
 	}
-	if n.total() != 2 {
+	if n.total() != 4 {
 		t.Fatalf("%d endpoint attempts", n.total())
 	}
 	if n.count("203.0.113.1:443")+n.count("203.0.113.2:443") != 0 {
