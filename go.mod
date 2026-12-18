@@ -9,7 +9,7 @@ require (
 	github.com/google/go-github/v74 v74.0.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
-	github.com/openctemio/contract v1.6.1-0.20261112042759-cf68d4ca7454
+	github.com/openctemio/contract v1.6.1-0.20261218084450-d04d0f9707d2
 	github.com/openctemio/contract/syncfeed v0.0.0-20261203050518-76aa4b6c7dc4
 	github.com/openctemio/ctis/v2 v2.0.5
 	github.com/openctemio/ctis/v2/interop/csaf v0.1.0
