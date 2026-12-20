@@ -138,3 +138,30 @@ func TestWriteCustomTemplates_PrivateFilesAndCleanup(t *testing.T) {
 		t.Fatal("a traversing template name was written")
 	}
 }
+
+// A sensor that verifies job signatures never lets the template-signing key
+// (one the platform holds) stand in for a verified signed job: a manifest
+// that key signed is refused on an unsigned command, while the verified
+// statement path still works.
+func TestVerifyCustomTemplates_VerifiedOnlyRefusesTemplateKeyPath(t *testing.T) {
+	tpl := encodedTemplate("t1", "probe.yaml", sjTemplateBody)
+	tpls := []EmbeddedTemplate{tpl}
+	e := NewDefaultCommandExecutor(nil)
+	priv := testTemplateKey(t, e)
+	e.SetSensorID("sensor-a")
+	e.SetVerifiedTemplatesOnly(true)
+	cmd := &Command{ID: "cmd-r1", Type: vtRetestType}
+	env := sealManifest(t, priv, manifestFor(t, "cmd-r1", "sensor-a", tpls))
+	if _, err := e.VerifyCustomTemplates(cmd, CommandTemplates{CustomTemplates: tpls, CustomTemplatesEnvelope: env}); err == nil ||
+		!strings.Contains(err.Error(), "only through a verified signed job") {
+		t.Fatalf("err = %v; want the template-key path refused", err)
+	}
+	s := newJobSigner()
+	signed := signedRetestJob(t, s, tpls, nil)
+	if err := templateGuard(t, s).Check(context.Background(), signed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.VerifyCustomTemplates(signed, CommandTemplates{CustomTemplates: tpls}); err != nil {
+		t.Fatalf("a verified signed job's templates: %v", err)
+	}
+}

@@ -304,7 +304,7 @@ func RegisterSDKSettings(r *settingsreg.Registry) {
 		settingsreg.Setting{Name: EnvJobSigningRootFile, Type: settingsreg.Path, Group: "policy",
 			Description: "File holding the offline job-signing root (same form as SENSOR_JOB_SIGNING_ROOT; not group- or world-writable). A pin read from a file is exclusive, as for SENSOR_JOB_SIGNING_KEYS_FILE. Setting both the variable and the file stops the sensor."},
 		settingsreg.Setting{Name: core.EnvRequireSignedJobs, Type: settingsreg.Bool, Default: "false", Group: "policy",
-			Description: "true: refuse every job without a valid signature from a pinned job signer; false: run unsigned jobs (signed ones are still verified), refused on a sensor that pinned the signer's keys or root at pairing (it may only raise the requirement). Unset: true for a sensor that pinned the signer's keys or root at pairing, false otherwise."},
+			Description: "true: refuse every job without a valid signature from a pinned job signer; false: run unsigned jobs (signed ones are still verified), refused on a sensor that pins the signer's keys or root, at pairing or in its configuration (it may only raise the requirement). Unset: true for a sensor that pins the signer's keys or root (pairing, SENSOR_JOB_SIGNING_KEYS, SENSOR_JOB_SIGNING_ROOT or their _FILE forms), false otherwise."},
 		settingsreg.Setting{Name: core.EnvDangerousAllowUnsignedJobs, Type: settingsreg.Bool, Group: "policy",
 			Description: "Development only: accept unsigned jobs although job-signing keys or a root are pinned; logs a warning at start and for every unsigned job."},
 		settingsreg.Setting{Name: core.EnvLocalPolicy, Type: settingsreg.Path, Default: core.DefaultLocalPolicyPath, Group: "policy",
@@ -493,9 +493,10 @@ func (k *Kit) reportLocalPolicyChecks(lp *core.LocalPolicy) {
 		}
 		switch {
 		case rep.Summary == nil || !rep.Summary.AllowCustomTemplates,
-			// Signed jobs required: custom templates are trusted through the
-			// verified job statement (api RFC-040 P2), never the template keys.
-			k.s.jobs.Posture() == core.JobsSignedRequired:
+			// The sensor verifies signed jobs: custom templates are trusted
+			// through the verified job statement (api RFC-040 P2), never the
+			// template keys.
+			k.s.jobs.Posture() != core.JobsSignedOff:
 			k.ReportCheck(core.ConfigCheck{ID: CheckTemplateKeys, Status: core.CheckSkip, Code: "not_needed"})
 		case k.s.templates == nil:
 			k.ReportCheck(core.ConfigCheck{ID: CheckTemplateKeys, Status: core.CheckWarn, Code: "missing",

@@ -35,9 +35,10 @@ const KeySetWarnBefore = 7 * 24 * time.Hour
 const keySetStartTimeout = 10 * time.Second
 
 // ResolveRequireSignedJobs decides whether the sensor refuses commands
-// without a valid job signature: true when the identity pinned job-signing
-// keys or a root at pairing (a sensor paired by this SDK with a platform
-// that signs jobs); SENSOR_REQUIRE_SIGNED_JOBS may then only confirm it,
+// without a valid job signature: true when any job-signing key or root is
+// pinned, at pairing or in the configuration (SENSOR_JOB_SIGNING_KEYS,
+// SENSOR_JOB_SIGNING_ROOT, their _FILE forms, the options);
+// SENSOR_REQUIRE_SIGNED_JOBS may then only confirm it,
 // never turn it off (a usage error), so one env var cannot undo the pin. The
 // only escape is SENSOR_DANGEROUS_ALLOW_UNSIGNED_JOBS (from
 // "env-dangerous"). Without a pin the variable decides; unset, false.
@@ -119,7 +120,14 @@ func (k *Kit) resolveJobSigning() error {
 		}
 	}
 	keys := envKeys.Merge(idKeys)
-	requirement := pinned
+	// A key or root the operator pinned (environment, file or option) is a
+	// pin like the ones taken at pairing: it makes signed jobs required, so a
+	// platform that drops a command's signed job cannot get it run. Only the
+	// development escape turns it off.
+	requirement := pinned + envKeys.Len()
+	if rootText != "" {
+		requirement++
+	}
 	if s.identity != nil && s.identity.RequireSignedJobs {
 		// Paired to require signed jobs whatever it pinned: the same
 		// requirement as a pin (an environment variable cannot lower it).
@@ -231,21 +239,7 @@ func (k *Kit) resolveJobSigning() error {
 			signers += " and " + strings.Join(ids, ", ")
 		}
 	}
-	switch g.Posture() {
-	case core.JobsSignedRequired:
-		how := "paired by this SDK"
-		if from == requireFromEnv {
-			how = core.EnvRequireSignedJobs + "=true"
-		}
-		_, _ = fmt.Fprintf(k.out, "  Signed jobs: required (%s); signer keys from %s\n", how, signers)
-	case core.JobsSignedVerifiedWhenPresent:
-		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: verified when present, unsigned jobs still run (signer keys from %s); set %s=true to refuse them\n",
-			signers, core.EnvRequireSignedJobs)
-	default:
-		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: off, no job-signing key or root is pinned so jobs are not verified (posture %q is reported to the platform); "+
-			"jobs that require platform secrets (proxy pools, credentials) are refused (rule %s); set %s or pair again\n",
-			core.JobsSignedOff, core.RefusalRuleSecretsUnverified, EnvJobSigningRoot)
-	}
+	k.reportJobsPosture(g.Posture(), signers, from, pinned > 0 || (envKeys.Len() == 0 && rootText == ""))
 	if trust != nil {
 		k.startKeySet(trust)
 	}
@@ -390,5 +384,28 @@ func reportKeySet(out, errw io.Writer, ks *jobsig.KeySet, now time.Time) {
 		_, _ = fmt.Fprintf(errw, "Warning: job-signing key set version %d expires at %s; the platform must deploy a new one before then\n", ks.Version, exp)
 	default:
 		_, _ = fmt.Fprintf(out, "  Job-signing key set: version %d, %d key(s), expires %s\n", ks.Version, len(ks.Keys), exp)
+	}
+}
+
+// reportJobsPosture prints the start line for the job-signing posture.
+// pairedPin is false when the only pin is one set in the configuration.
+func (k *Kit) reportJobsPosture(posture string, signers string, from string, pairedPin bool) {
+	switch posture {
+	case core.JobsSignedRequired:
+		how := "paired by this SDK"
+		if !pairedPin {
+			how = "a job-signing key or root is pinned in the configuration"
+		}
+		if from == requireFromEnv {
+			how = core.EnvRequireSignedJobs + "=true"
+		}
+		_, _ = fmt.Fprintf(k.out, "  Signed jobs: required (%s); signer keys from %s\n", how, signers)
+	case core.JobsSignedVerifiedWhenPresent:
+		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: verified when present, unsigned jobs still run (signer keys from %s); set %s=true to refuse them\n",
+			signers, core.EnvRequireSignedJobs)
+	default:
+		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: off, no job-signing key or root is pinned so jobs are not verified (posture %q is reported to the platform); "+
+			"jobs that require platform secrets (proxy pools, credentials) are refused (rule %s); set %s or pair again\n",
+			core.JobsSignedOff, core.RefusalRuleSecretsUnverified, EnvJobSigningRoot)
 	}
 }
