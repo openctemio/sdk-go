@@ -239,24 +239,7 @@ func (k *Kit) resolveJobSigning() error {
 			signers += " and " + strings.Join(ids, ", ")
 		}
 	}
-	switch g.Posture() {
-	case core.JobsSignedRequired:
-		how := "paired by this SDK"
-		if pinned == 0 && (envKeys.Len() > 0 || rootText != "") {
-			how = "a job-signing key or root is pinned in the configuration"
-		}
-		if from == requireFromEnv {
-			how = core.EnvRequireSignedJobs + "=true"
-		}
-		_, _ = fmt.Fprintf(k.out, "  Signed jobs: required (%s); signer keys from %s\n", how, signers)
-	case core.JobsSignedVerifiedWhenPresent:
-		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: verified when present, unsigned jobs still run (signer keys from %s); set %s=true to refuse them\n",
-			signers, core.EnvRequireSignedJobs)
-	default:
-		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: off, no job-signing key or root is pinned so jobs are not verified (posture %q is reported to the platform); "+
-			"jobs that require platform secrets (proxy pools, credentials) are refused (rule %s); set %s or pair again\n",
-			core.JobsSignedOff, core.RefusalRuleSecretsUnverified, EnvJobSigningRoot)
-	}
+	k.reportJobsPosture(g.Posture(), signers, from, pinned > 0 || (envKeys.Len() == 0 && rootText == ""))
 	if trust != nil {
 		k.startKeySet(trust)
 	}
@@ -401,5 +384,28 @@ func reportKeySet(out, errw io.Writer, ks *jobsig.KeySet, now time.Time) {
 		_, _ = fmt.Fprintf(errw, "Warning: job-signing key set version %d expires at %s; the platform must deploy a new one before then\n", ks.Version, exp)
 	default:
 		_, _ = fmt.Fprintf(out, "  Job-signing key set: version %d, %d key(s), expires %s\n", ks.Version, len(ks.Keys), exp)
+	}
+}
+
+// reportJobsPosture prints the start line for the job-signing posture.
+// pairedPin is false when the only pin is one set in the configuration.
+func (k *Kit) reportJobsPosture(posture string, signers string, from string, pairedPin bool) {
+	switch posture {
+	case core.JobsSignedRequired:
+		how := "paired by this SDK"
+		if !pairedPin {
+			how = "a job-signing key or root is pinned in the configuration"
+		}
+		if from == requireFromEnv {
+			how = core.EnvRequireSignedJobs + "=true"
+		}
+		_, _ = fmt.Fprintf(k.out, "  Signed jobs: required (%s); signer keys from %s\n", how, signers)
+	case core.JobsSignedVerifiedWhenPresent:
+		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: verified when present, unsigned jobs still run (signer keys from %s); set %s=true to refuse them\n",
+			signers, core.EnvRequireSignedJobs)
+	default:
+		_, _ = fmt.Fprintf(k.errw, "Warning: signed jobs: off, no job-signing key or root is pinned so jobs are not verified (posture %q is reported to the platform); "+
+			"jobs that require platform secrets (proxy pools, credentials) are refused (rule %s); set %s or pair again\n",
+			core.JobsSignedOff, core.RefusalRuleSecretsUnverified, EnvJobSigningRoot)
 	}
 }
