@@ -1366,6 +1366,7 @@ func (k *Kit) newPoller(scanners []scannerEntry, doorbell *core.Doorbell) *core.
 	executor.SetParserRegistry(parsers)
 	executor.SetSecretFingerprintKey(k.secretFingerprintKey())
 	executor.SetTemplateVerifier(k.s.templates)
+	executor.SetVerifiedTemplatesOnly(k.VerifiesJobs())
 	// Packs a signed job pins come from the content cache.
 	if cache := k.contentCache(); cache != nil {
 		executor.SetContentResolver(cache)

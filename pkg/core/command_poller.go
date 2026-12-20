@@ -1759,6 +1759,10 @@ type DefaultCommandExecutor struct {
 	// templates verifies custom template manifests; nil refuses every
 	// command that carries custom templates (SetTemplateVerifier).
 	templates atomic.Pointer[TemplateVerifier]
+	// verifiedTemplatesOnly: custom templates run only through a verified
+	// signed job, never through the template-signing key path
+	// (SetVerifiedTemplatesOnly).
+	verifiedTemplatesOnly atomic.Bool
 	// content delivers the packs a job pins (SetContentResolver).
 	content atomic.Pointer[ContentResolver]
 	// sensorID is this sensor's own id, when known: a template manifest
@@ -1828,6 +1832,15 @@ func (e *DefaultCommandExecutor) SetTemplateVerifier(v *TemplateVerifier) {
 	e.templates.Store(v)
 }
 
+// SetVerifiedTemplatesOnly makes custom templates run only when the
+// command's signed job was verified and names them. The template-signing
+// key path is then never used: its key is one the platform holds, so a
+// sensor that pins a job signer does not let that key stand in for it. The
+// kit sets it for every sensor that verifies job signatures.
+func (e *DefaultCommandExecutor) SetVerifiedTemplatesOnly(on bool) {
+	e.verifiedTemplatesOnly.Store(on)
+}
+
 // SetSensorID sets this sensor's own id (from its configuration, not from
 // the platform): a signed template manifest for another sensor is then
 // refused. Empty: manifests are bound to the command and the tenant's key
@@ -1860,8 +1873,9 @@ func (e *DefaultCommandExecutor) verifyCustomTemplates(cmd *Command, payload *Sc
 // (a sensor without signed jobs) the templates run only if a pinned
 // template-signing key (SetTemplateVerifier) signed exactly them for this
 // command (and this sensor, when it knows its id) in a manifest that has
-// not expired. This per-tenant key path is a fallback, to be removed once
-// signed jobs are required everywhere. Every template then passes the
+// not expired. This per-tenant key path is a fallback for sensors that
+// verify no job signature; a sensor that pins a job signer never takes it
+// (SetVerifiedTemplatesOnly). Every template then passes the
 // sensor's own content check (CheckCustomTemplate): one that could run
 // code here is refused whatever signed it.
 //
@@ -1891,6 +1905,9 @@ func (e *DefaultCommandExecutor) VerifyCustomTemplates(cmd *Command, t CommandTe
 				len(cmd.signedTemplates), len(got))
 		}
 	} else {
+		if e.verifiedTemplatesOnly.Load() {
+			return nil, errors.New("custom templates refused: the command's signed job was not verified, and this sensor runs custom templates only through a verified signed job")
+		}
 		verifier := e.templates.Load()
 		if verifier == nil {
 			return nil, ErrNoTemplateKeys

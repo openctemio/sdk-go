@@ -677,7 +677,7 @@ retried on another key or relaxed by anything the platform sends.
 |---|---|
 | `SENSOR_JOB_SIGNING_KEYS` | Pins signer keys, comma-separated: key ids (`SHA256:<hex>`, as the platform shows them; the public key then comes from the hello, used only when its recomputed id is pinned) or base64 Ed25519 public keys. Added to the keys pinned at pairing. |
 | `identity.json` `job_signing_keys` | Pairing reads the hello right after the confirmation, over the pinned and signed pairing connection, and pins the keys it lists (trust on first use; a listed key whose id is not its own is dropped). |
-| `SENSOR_REQUIRE_SIGNED_JOBS` | `true`: every command needs a valid signed job. `false`: unsigned commands run, signed ones are still verified when a key is pinned. Unset: `true` when the identity pinned keys at pairing, else `false`. |
+| `SENSOR_REQUIRE_SIGNED_JOBS` | `true`: every command needs a valid signed job. `false` is refused while any signer key or root is pinned (only `SENSOR_DANGEROUS_ALLOW_UNSIGNED_JOBS=1`, for development, lets unsigned commands run then). Unset: `true` whenever a key or root is pinned, at pairing or by `SENSOR_JOB_SIGNING_KEYS` / `SENSOR_JOB_SIGNING_ROOT` (or their `_FILE` forms), else `false`. A sensor that verifies signed jobs runs custom templates only through a verified signed job, never through `SENSOR_TEMPLATE_SIGNING_KEYS`. |
 
 Verification needs the sensor's own organization and id, which a paired
 (key-bound) sensor knows: a bearer-key sensor with signer keys or

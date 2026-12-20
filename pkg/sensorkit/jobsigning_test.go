@@ -2,7 +2,11 @@ package sensorkit
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,7 +52,13 @@ func TestNew_JobSigningPosture(t *testing.T) {
 		{name: "env false with the dangerous dev flag", pinned: true, require: "false", danger: "1", want: core.JobsSignedVerifiedWhenPresent,
 			log: "WARNING: " + core.EnvDangerousAllowUnsignedJobs + " is set"},
 		{name: "legacy identity", want: core.JobsSignedOff, log: "signed jobs: off"},
-		{name: "legacy identity, env keys", envKeys: key.KeyID, want: core.JobsSignedVerifiedWhenPresent, log: key.KeyID},
+		// A key pinned only in the configuration makes signed jobs
+		// required too: a platform cannot drop the signed job and have the
+		// command run.
+		{name: "legacy identity, env keys", envKeys: key.KeyID, want: core.JobsSignedRequired, log: "pinned in the configuration"},
+		{name: "legacy identity, env keys, env false refused", envKeys: key.KeyID, require: "false", failure: core.EnvDangerousAllowUnsignedJobs},
+		{name: "legacy identity, env keys, dangerous dev flag", envKeys: key.KeyID, require: "false", danger: "1", want: core.JobsSignedVerifiedWhenPresent,
+			log: "WARNING: " + core.EnvDangerousAllowUnsignedJobs + " is set"},
 		{name: "legacy identity, env keys, required", envKeys: key.PublicKey, require: "true", want: core.JobsSignedRequired,
 			log: "required (" + core.EnvRequireSignedJobs + "=true)"},
 		{name: "required without a key", require: "true", failure: "no job-signing key or root is pinned"},
@@ -196,8 +206,8 @@ func TestNew_JobSigningRoot(t *testing.T) {
 
 // A sensor that requires signed jobs trusts custom templates through the
 // verified job statement: its config report does not ask for
-// SENSOR_TEMPLATE_SIGNING_KEYS. One that only verifies when present still
-// needs them for unsigned jobs.
+// SENSOR_TEMPLATE_SIGNING_KEYS, and neither does one that verifies when present
+// (development flag): it never takes the template-key path.
 func TestNew_TemplateKeysCheckWithSignedJobs(t *testing.T) {
 	key := jobsig.NewPublicKey(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{6}, 32)).Public().(ed25519.PublicKey))
 	lp, err := core.ParseLocalPolicy([]byte("apiVersion: openctem.io/sensor-policy/v1\n"+
@@ -211,7 +221,9 @@ func TestNew_TemplateKeysCheckWithSignedJobs(t *testing.T) {
 		want    string
 	}{
 		{name: "signed jobs required", want: "not_needed"},
-		{name: "verified when present (dev flag)", require: "false", want: "missing"},
+		// The template keys are never used next to a job signer, the
+		// development flag included.
+		{name: "verified when present (dev flag)", require: "false", want: "not_needed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { core.SetJobsPosture("") })
@@ -274,6 +286,64 @@ func TestResolveJobSigning_SharedIdentityHasNoTenant(t *testing.T) {
 			}
 			if k.s.jobs == nil {
 				t.Fatal("no job guard")
+			}
+		})
+	}
+}
+
+// A job-signing key or root pinned only in the configuration (environment
+// or file, where file pins also drop what pairing took) makes signed jobs
+// required: an unsigned command is refused by the guard, whatever the
+// platform sends.
+func TestNew_ConfiguredPinRequiresSignedJobs(t *testing.T) {
+	key := jobsig.NewPublicKey(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)).Public().(ed25519.PublicKey))
+	root := "SHA256:" + strings.Repeat("ef", 32)
+	for _, tc := range []struct {
+		name, env, value string
+		file             bool
+		pairingKey       bool
+	}{
+		{name: "env keys", env: EnvJobSigningKeys, value: key.PublicKey},
+		{name: "env root", env: EnvJobSigningRoot, value: root},
+		{name: "file keys", env: EnvJobSigningKeys, value: key.PublicKey, file: true},
+		{name: "file root", env: EnvJobSigningRoot, value: root, file: true},
+		// A file pin is exclusive: it drops the key pairing took, and
+		// signed jobs stay required.
+		{name: "file keys next to a pairing pin", env: EnvJobSigningKeys, value: key.PublicKey, file: true, pairingKey: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { core.SetJobsPosture(""); core.SetJobsKeySet(nil) })
+			f := conformance.NewFakePlatform(true)
+			t.Cleanup(f.Close)
+			opts, out, errw := baseOptions(t, f)
+			opts.APIKey = ""
+			pairedStore(t, opts.StateDir)
+			if tc.pairingKey {
+				other := jobsig.NewPublicKey(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32)).Public().(ed25519.PublicKey))
+				pinJobKeysOnIdentity(t, opts.StateDir, other)
+			}
+			if tc.file {
+				p := filepath.Join(t.TempDir(), "pin")
+				if err := os.WriteFile(p, []byte(tc.value+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(tc.env+"_FILE", p)
+			} else {
+				t.Setenv(tc.env, tc.value)
+			}
+			k, err := New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(k.closeClient)
+			if got := k.s.jobs.Posture(); got != core.JobsSignedRequired {
+				t.Fatalf("posture %s, want %s\nstdout %s\nstderr %s", got, core.JobsSignedRequired, out.String(), errw.String())
+			}
+			// Abuse: the platform strips the signed job.
+			err = k.s.jobs.Check(context.Background(), &core.Command{ID: "cmd-1", Type: "scan", Payload: []byte(`{"targets":["203.0.113.5"]}`)})
+			var lpe *core.LocalPolicyError
+			if !errors.As(err, &lpe) || lpe.Rule != core.RefusalRuleJobSignature {
+				t.Fatalf("unsigned command: err = %v, want a job_signature refusal", err)
 			}
 		})
 	}
