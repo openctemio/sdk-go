@@ -95,7 +95,7 @@ them itself, so they work in cmd.exe and PowerShell too. More than 10 files
 are sent 10 at a time.
 
 Environment: OPENCTEM_URL (https://console.example.com), OPENCTEM_API_KEY
-(an API key with Update Findings, Manage Assets and Import Assets) and
+(a service account key created as "Import only") and
 OPENCTEM_CA_FILE (optional, a private CA in addition to the system's).
 
 flags:

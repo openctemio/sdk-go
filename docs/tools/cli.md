@@ -187,7 +187,7 @@ The port changes on every run, so before comparing with the expect file (and bef
 
 ```text
 export OPENCTEM_URL=https://console.example.com
-export OPENCTEM_API_KEY=...        # Update Findings, Manage Assets, Import Assets
+export OPENCTEM_API_KEY=...        # a service account key created as "Import only"
 
 nmap -sV -oX - 192.0.2.0/24 | openctem import --format nmap
 testssl.sh --jsonfile scan.json www.example.com; openctem import --format testssl scan.json
@@ -215,6 +215,8 @@ What is uploaded is exactly what `--dry-run` prints (`format=ctis`). The platfor
 
 The key is read from `OPENCTEM_API_KEY` only, sent only over HTTPS (plain HTTP only to localhost) and never to a redirect target.
 
+Which key: in the console, Settings > Service accounts, open the service account, Generate key, and choose "Key can: Import only" (owners and administrators). The key can only send reports and read their result; it cannot read or change anything else, so a leaked key cannot read your data. It expires (your organization's maximum, at most a year) and may be limited to one asset group or one format (for `openctem import`, the format is `ctis`). A read-only key is refused with "API keys are read-only".
+
 TLS and proxies: the console's certificate is checked against the system trust store (on Windows the certificate store, so a corporate root CA deployed by Group Policy works) plus `--ca-file`, which adds to it and never replaces it; there is no switch to skip verification. `HTTPS_PROXY` and `NO_PROXY` are honoured. The Windows system proxy (WinHTTP or Internet Options) is not read: on a host that reaches the console only through it, set `HTTPS_PROXY` to the same address (`netsh winhttp show proxy` shows it).
 
 ### On Windows
@@ -234,4 +236,4 @@ openctem run --type ip --format nmap -- nmap -sV -iL {targets_file} -oX {output_
 openctem run --type domain --format lines --as domain --tool puredns -- puredns resolve {targets_file} -w {output_file}
 ```
 
-`targets export` reads the organization's assets through the API with the key's data scope; by default only those an active scope entry covers (`--scope in_scope`). `run` exports them to a private temporary file, runs your command (no shell) with `{targets_file}` and `{output_file}` replaced, imports what it wrote (`{output_file}`, else its standard output) with the `openctem import` flags you gave, and removes the file. Your command does not see `OPENCTEM_API_KEY`. Schedule either from cron or a CI job. The platform cannot check what your command actually scanned: results outside your scope are recorded as candidates that grant nothing, and authorisation to scan is yours.
+`targets export` reads the organization's assets through the API with the key's data scope; by default only those an active scope entry covers (`--scope in_scope`). `run` exports them to a private temporary file, runs your command (no shell) with `{targets_file}` and `{output_file}` replaced, imports what it wrote (`{output_file}`, else its standard output) with the `openctem import` flags you gave, and removes the file. Your command does not see `OPENCTEM_API_KEY`. `targets export` needs a key that can read assets (View assets), which an import-only key cannot: export with a read key and import with an import-only key, or run the tool in a CI job. Schedule either from cron or a CI job. The platform cannot check what your command actually scanned: results outside your scope are recorded as candidates that grant nothing, and authorisation to scan is yours.
