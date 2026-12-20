@@ -196,7 +196,11 @@ func (c *client) getJSON(ctx context.Context, path string, q url.Values, v any) 
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &e)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, firstNonEmpty(e.Message, http.StatusText(resp.StatusCode)))
+		msg := firstNonEmpty(e.Message, http.StatusText(resp.StatusCode))
+		if hint := keyHint(resp.StatusCode, msg); hint != "" {
+			msg += " " + hint
+		}
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 	}
 	return json.Unmarshal(data, v)
 }

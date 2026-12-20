@@ -329,6 +329,9 @@ func printReceipt(w io.Writer, r *importResponse) {
 		if r.HTTPStatus == http.StatusBadRequest && strings.Contains(msg, "unknown format") {
 			msg += " (this console does not accept CTIS uploads yet: upgrade it, or upload the tool's own file on the Import results page)"
 		}
+		if hint := keyHint(r.HTTPStatus, msg); hint != "" {
+			msg += " " + hint
+		}
 		_, _ = fmt.Fprintf(w, "refused: HTTP %d: %s\n", r.HTTPStatus, msg)
 		return
 	}
@@ -376,3 +379,20 @@ func printReceipt(w io.Writer, r *importResponse) {
 }
 
 func utf8Valid(s string) bool { return utf8.ValidString(s) }
+
+// keyHint explains a refusal caused by the kind of API key: a read-only key
+// cannot upload, and an import-only key cannot read (targets export).
+func keyHint(status int, msg string) string {
+	if status != http.StatusForbidden {
+		return ""
+	}
+	switch {
+	case strings.Contains(msg, "read-only"):
+		return "(this key is read-only: create a service account key with \"Key can: Import only\" in the console and set it as " + EnvAPIKey + ")"
+	case strings.Contains(msg, "only send imports"):
+		return "(this key is import only: it cannot read the organization's targets; export them with a read key)"
+	case strings.Contains(msg, "only sends"):
+		return "(this key accepts one format only: use the format it was created with)"
+	}
+	return ""
+}
