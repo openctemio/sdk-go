@@ -8,6 +8,32 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.53.0 — 2026-12-20
+
+### Security: Go 1.27.5 and golang.org/x/net 0.64.0
+
+- Built and tested with Go 1.27.5 (CI, release, builder image) and golang.org/x/net 0.64.0, which fix GO-2026-7051 and GO-2026-7052 (HTTP/2).
+
+### Upgrade notes: pinned key with `SENSOR_REQUIRE_SIGNED_JOBS=false`
+
+- A sensor that sets a job-signing key or root together with `SENSOR_REQUIRE_SIGNED_JOBS=false` now refuses to start. Remove the `false`. `SENSOR_DANGEROUS_ALLOW_UNSIGNED_JOBS=1` remains a development-only escape.
+
+### Behaviour change: a configured job-signing pin requires signed jobs
+
+- A job-signing key or root set in the configuration (`SENSOR_JOB_SIGNING_KEYS`, `SENSOR_JOB_SIGNING_ROOT`, their `_FILE` forms or the kit options) now makes signed jobs required, like a pin taken at pairing: a command without a valid signed job is refused.
+- A sensor that verifies signed jobs runs custom templates only through a verified signed job; the template-signing key path is used only by sensors that verify no job signature. `DefaultCommandExecutor.SetVerifiedTemplatesOnly` sets this for a custom executor.
+
+### Added: connector keys delivered per job
+
+- `core.ConnectorKeyFor(ctx, task, integration)` fetches the job's `connector_key` secret (contract secretref): the API key pair of a system of the organization's own that a connector command reads, entered in the platform's console. It is listed only in a verified signed job, for the integration the handler names, fetched sealed for one task and zeroed after decoding. `ConnectorKeyRef` finds the ref; `ErrNoConnectorKey` and `ConnectorKeyMissingError` (with the platform's reason) say why there is none. Errors never carry the value.
+- The contract module is updated so `connector_key` is a known kind: a sensor built on this SDK no longer refuses a job that requires it.
+
+### Fixed: a flaky proxy no longer turns into coverage gaps
+
+- `egress/upstream`: a connection the proxy failed to set up is tried once more through the same endpoint after a random 200 to 500 ms pause, and counts against the endpoint only if that retry fails too. A target's answer, a proxy authentication failure and a CONNECT reply that never came are not retried.
+- The job-local breaker of a pool's only usable endpoint opens for 3 s (doubling to 30 s) instead of 30 s (doubling to 10 min), and while every endpoint's breaker is open a new connection waits for the first one due to half-open (at most 10 s, never past its dial deadline) instead of failing at once. Connections still never go direct.
+- Measured with a simulated one-proxy pool that fails about 2 % of the connections it sets up (single refusals plus short bursts): 49 % of 20 000 connections were lost before, 0.05 % after.
+
 ## v0.52.0 — 2026-12-05
 
 ### Behaviour change: a scan job's tools run under a per-host budget
