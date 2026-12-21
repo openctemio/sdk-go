@@ -27,6 +27,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/ctis"
 	"github.com/openctemio/sdk-go/pkg/jobsig"
 	"github.com/openctemio/sdk-go/pkg/reach"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/resource"
 	"github.com/openctemio/sdk-go/pkg/runlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
@@ -442,6 +443,8 @@ type CommandPoller struct {
 	// journal records every job from its start to its result
 	// (SetJobJournal), so the next start reports the ones a crash cut short.
 	journal atomic.Pointer[JobJournal]
+	// requestLog opens a job's request log writer (SetRequestLog).
+	requestLog func(tenant, commandID string) (*reqlog.Writer, error)
 
 	// local is the sensor-local policy (SetLocalPolicy): admission before
 	// every command and the kill switch. killed is true while its kill
@@ -1414,12 +1417,13 @@ func (p *CommandPoller) executeCommand(ctx context.Context, cmd *Command, jobErr
 	// Every target the job dials through the guarded dialer or a task
 	// forwarder, and every outcome a scanner records, lands here; the
 	// result carries the summary (reach.Recorder.Metadata).
-	reached := reach.NewRecorder()
-	ctx = reach.WithRecorder(ctx, reached)
+	//
 	// What the job sent to each host and the checks it ran (its run log):
 	// the task forwarders and the tools record into it, the result carries
-	// it (runlog.Recorder.Metadata).
-	ctx, runLog := withRunLog(ctx)
+	// it (runlog.Recorder.Metadata). The job's request log stays on this
+	// host (package reqlog).
+	ctx, reached, runLog, closeRequests := p.withJobRecorders(ctx, cmd)
+	defer closeRequests()
 	// Finished targets, reported on every heartbeat while the job runs.
 	progress := NewProgress(0)
 	ctx = WithProgress(ctx, progress)
@@ -2852,6 +2856,36 @@ func addReachMetadata(res *CommandResult, rec *reach.Recorder) {
 		res.Metadata = map[string]any{}
 	}
 	maps.Copy(res.Metadata, meta)
+}
+
+// SetRequestLog sets the opener of a job's request log writer; tenant is the
+// organization of a shared sensor's job ("" on an organization sensor). A nil
+// writer keeps none. Call it before Start.
+func (p *CommandPoller) SetRequestLog(open func(tenant, commandID string) (*reqlog.Writer, error)) {
+	p.requestLog = open
+}
+
+// withJobRecorders gives the job its reach recorder, its run log and its
+// request log writer, which the returned function closes.
+func (p *CommandPoller) withJobRecorders(ctx context.Context, cmd *Command) (context.Context, *reach.Recorder, *runlog.Recorder, func()) {
+	reached := reach.NewRecorder()
+	ctx, runLog := withRunLog(reach.WithRecorder(ctx, reached))
+	ctx, closeRequests := p.withRequestLog(ctx, cmd)
+	return ctx, reached, runLog, closeRequests
+}
+
+// withRequestLog gives the job its request log writer. A log that cannot be
+// opened never holds up the job.
+func (p *CommandPoller) withRequestLog(ctx context.Context, cmd *Command) (context.Context, func()) {
+	if p.requestLog == nil {
+		return ctx, func() {}
+	}
+	w, err := p.requestLog(cmd.jobTenant, cmd.ID)
+	if err != nil {
+		fmt.Printf("[command-poller] Warning: command %s keeps no request log: %v\n", cmd.ID, err)
+		return ctx, func() {}
+	}
+	return reqlog.WithWriter(ctx, w), func() { w.Close() }
 }
 
 // withRunLog gives the job a run log recorder.

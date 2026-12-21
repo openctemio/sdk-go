@@ -19,6 +19,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/localstore"
 	"github.com/openctemio/sdk-go/pkg/outbox"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/workspace"
 )
 
@@ -44,6 +45,7 @@ type localStore struct {
 	keyFile  string
 	workDir  string
 	ws       *workspace.Manager
+	requests *reqlog.Store // the request log, nil when off (requestlog.go)
 	janitor  *localstore.Janitor
 	policy   localstore.Policy
 	mu       sync.Mutex
@@ -102,6 +104,7 @@ func (k *Kit) openLocalStore() error {
 	if k.s.verbose {
 		_, _ = fmt.Fprintf(k.out, "  Local store: %s (boot %d)\n", dir, st.Stats().Boot)
 	}
+	k.openRequestLog()
 	k.checkLocalStore()
 	return nil
 }
@@ -110,7 +113,7 @@ func (k *Kit) openLocalStore() error {
 func (k *Kit) closeLocalStore() {
 	if k.ls != nil && k.ls.store != nil {
 		_ = k.ls.store.Close()
-		k.ls.store = nil
+		k.ls.store, k.ls.requests = nil, nil
 	}
 }
 
@@ -206,6 +209,9 @@ func (k *Kit) startJanitor(ctx context.Context) (stop func()) {
 	}
 	if ls.ws != nil {
 		cfg.Workspaces = ls.ws
+	}
+	if ls.requests != nil {
+		cfg.RequestLogs = ls.requests
 	}
 	j, err := localstore.NewJanitor(cfg)
 	if err != nil {

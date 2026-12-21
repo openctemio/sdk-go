@@ -19,6 +19,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/internal/absname"
 	"github.com/openctemio/sdk-go/pkg/reach"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/runlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/egress"
@@ -130,6 +131,8 @@ func (h *Host) startEgress(ctx context.Context, be executor.Backend, p *prepared
 	// keeps one (the command poller does).
 	e.fw.RunLog = runlog.FromContext(ctx)
 	e.fw.RunLog.SetTool(p.m.Name, p.m.Version)
+	// The job's request log, when the sensor keeps one.
+	e.fw.Requests, e.fw.Tool = reqlog.FromContext(ctx), p.m.Name
 	e.fw.TargetRate().OnChange = e.change
 	// One view of each target for every task of the sensor: the host's
 	// rate is shared, Retry-After and cooldowns per organization of the job.

@@ -21,6 +21,9 @@ const (
 	ClassWorkspace   Class = "workspace"
 	ClassContentPack Class = "content_pack"
 	ClassLog         Class = "log"
+	// ClassRequestLog is the request log (package reqlog). It has its own cap
+	// and does not count against the store quota.
+	ClassRequestLog Class = "request_log"
 	// ClassState is every other store namespace (policy and scope cache,
 	// pack index, revocations): small, kept for offline operation.
 	ClassState Class = "state"
