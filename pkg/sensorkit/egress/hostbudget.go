@@ -91,6 +91,9 @@ func (f *Forwarder) acquire(ctx context.Context, p peer) error {
 	if err := f.hostRate.Acquire(ctx, p.host); err != nil {
 		return err
 	}
+	if f.RunLog != nil && !f.isVendor(normName(p.host)) {
+		f.RunLog.Request(p.host, netip.Addr{})
+	}
 	if p.addr == "" {
 		return nil
 	}

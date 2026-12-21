@@ -33,6 +33,7 @@ func (e *errReader) Read(p []byte) (int, error) {
 // that shows in the headers or in that start is a block (or a push-back)
 // from the first answer; a bare 403 stays an ordinary answer.
 func (f *Forwarder) observeResponse(p peer, resp *http.Response, body []byte) {
+	f.RunLog.Response(p.host, resp.StatusCode)
 	v := edgeprotect.Classify(resp.StatusCode, resp.Header, "", body)
 	f.hostRate.ReportResponse(p.host, resp.StatusCode, resp.Header.Get("Retry-After"), v)
 	if p.addr != "" {
@@ -65,6 +66,7 @@ func bufferedBody(br *bufio.Reader, resp *http.Response) []byte {
 // observeErr feeds a network error toward host to the rate controller
 // (errors that say nothing about the host are ignored).
 func (f *Forwarder) observeErr(p peer, err error) {
+	f.RunLog.Response(p.host, 0)
 	if reason := adapt.FailureReason(err); reason != "" {
 		f.report(p, adapt.Event{Signal: adapt.Failed, Reason: reason})
 	}
