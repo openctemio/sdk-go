@@ -22,6 +22,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/httpsec"
 	"github.com/openctemio/sdk-go/pkg/localstore"
 	"github.com/openctemio/sdk-go/pkg/netctx"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/resource"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/executor"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/identity"
@@ -1490,6 +1491,11 @@ func (k *Kit) newPoller(scanners []scannerEntry, doorbell *core.Doorbell) *core.
 		poller.SetClaimGate(k.acceptsWork)
 		// Every job is journaled, so a crash is reported at the next start.
 		poller.SetJobJournal(jobJournal{st: k.ls.store})
+		if rl := k.ls.requests; rl != nil {
+			poller.SetRequestLog(func(tenant, commandID string) (*reqlog.Writer, error) {
+				return rl.Writer(journalTenant(tenant), commandID)
+			})
+		}
 	}
 	// Heartbeats report the commands running now and the slot count.
 	k.sensor.SetLoadReporter(poller)

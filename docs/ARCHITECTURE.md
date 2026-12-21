@@ -198,6 +198,20 @@ answered heartbeat: a poller run without `BaseSensor` never stops a job.
 Bound reports also carry the claim's `X-OpenCTEM-Lease-Epoch`, so the
 platform refuses results of a run it has handed out again.
 
+### The request log
+
+`pkg/reqlog` keeps one line per request a job sent to a target, on the sensor's own disk (`requests/` beside the store
+directory), so somebody who asks "was this you?" gets an answer to the second. The task forwarder writes the lines
+(`Forwarder.Requests`): time, host, address, port, tool, proxy endpoint, and for plain HTTP the method, the path without
+query string and the status. It does not open TLS, so on HTTPS a line is a connection (`connect`) or a further request on
+it (`tunnel`) without method, path or status. Bodies, headers and query strings are never written and path segments that
+look like credentials are replaced.
+
+Lines are compressed and sealed per organization (`localstore.Sealer`), at most 64 MiB per job, 1 GiB in all
+(`SENSOR_REQUEST_LOG_MAX_MB`) and 30 days old; the janitor removes the rest, and half of the log as soon as the disk is
+needed for results. `SENSOR_REQUEST_LOG=off` keeps none. A line that cannot be written is dropped and counted; it never
+slows or fails a job. Nothing in it leaves the sensor by itself.
+
 ### The local store and the janitor
 
 A daemon opens `pkg/localstore` beside its outbox (`SENSOR_STORE_DIR`; the

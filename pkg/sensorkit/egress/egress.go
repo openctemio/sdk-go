@@ -45,6 +45,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -58,6 +59,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/adapt"
 	"github.com/openctemio/sdk-go/pkg/internal/absname"
 	"github.com/openctemio/sdk-go/pkg/reach"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/runlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
 	"github.com/openctemio/sdk-go/pkg/webscope"
@@ -253,6 +255,11 @@ type Forwarder struct {
 	// carried them, and the response classes the forwarder reads (the job's
 	// run log, package runlog).
 	RunLog *runlog.Recorder
+	// Requests, when set, receives one line per connection and request
+	// toward a target host (not toward a vendor host): the sensor's request
+	// log (package reqlog). Tool names the task's tool in those lines.
+	Requests *reqlog.Writer
+	Tool     string
 
 	scopeLimits scopelimit.Set
 	addrLimits  map[netip.Addr][]string
@@ -762,6 +769,24 @@ func (f *Forwarder) noteRunLog(toTarget bool, host string, a netip.Addr, endpoin
 	}
 	f.RunLog.Connection(host, a, endpoint)
 	f.RunLog.Request(host, a)
+}
+
+// logRequest writes one line to the job's request log, for a target host
+// only: the request req sent at the time at and the status of its answer (0:
+// none), or, without req, a connection or a further request on it that the
+// forwarder passes on without reading it.
+func (f *Forwarder) logRequest(kind string, rec *Record, at time.Time, req *http.Request, status int) {
+	if f.Requests == nil || f.isVendor(normName(rec.Host)) {
+		return
+	}
+	e := reqlog.Entry{At: at, Kind: kind, Host: rec.Host, Addr: rec.Addr, Port: rec.Port, Status: status, Tool: f.Tool, Endpoint: rec.Endpoint}
+	if req != nil {
+		e.Method = req.Method
+		if req.URL != nil {
+			e.Path = req.URL.EscapedPath()
+		}
+	}
+	f.Requests.Add(e)
 }
 
 // waitEnded records a connection to host key that ended while it waited

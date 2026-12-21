@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/openctemio/sdk-go/pkg/adapt"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
 )
 
@@ -332,11 +333,7 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 		req.Header.Del("Proxy-Authorization")
 		req.Header.Del("Proxy-Connection")
 		f.scope.Identity.apply(req, req.Host)
-		if err := req.Write(uw); err != nil {
-			f.observeErr(host, err)
-			return
-		}
-		resp, err := readHead(req)
+		resp, err := f.exchange(rec, req, uw, readHead)
 		if err != nil {
 			f.observeErr(host, err)
 			return
@@ -353,6 +350,21 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 		}
 		f.answered(sl)
 	}
+}
+
+// exchange sends one request and reads the head of its answer, and writes
+// both to the request log.
+func (f *Forwarder) exchange(rec *Record, req *http.Request, w io.Writer, readHead func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	sent, status := time.Now(), 0
+	defer func() { f.logRequest(reqlog.KindRequest, rec, sent, req, status) }()
+	if err := req.Write(w); err != nil {
+		return nil, err
+	}
+	resp, err := readHead(req)
+	if err == nil {
+		status = resp.StatusCode
+	}
+	return resp, err
 }
 
 // responseHeadTimeout bounds reading a response head from a host: the

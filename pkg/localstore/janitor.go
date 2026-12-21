@@ -178,6 +178,15 @@ type Workspaces interface {
 	EraseTenant(tenant string) error
 }
 
+// RequestLogs is the request log (package reqlog) as the janitor sees it.
+type RequestLogs interface {
+	// Sweep removes expired logs and the oldest past the caps; evict (the
+	// disk is needed for results) removes half of what is stored.
+	Sweep(ctx context.Context, evict bool) (removed int, freed int64, err error)
+	Bytes() int64
+	EraseTenant(tenant string) error
+}
+
 // JanitorConfig configures a Janitor. Store is required; give the others
 // that the sensor has.
 type JanitorConfig struct {
@@ -185,6 +194,8 @@ type JanitorConfig struct {
 	Outbox     OutboxCleaner
 	Packs      PackCache
 	Workspaces Workspaces
+	// RequestLogs go before anything stops the sensor from taking work.
+	RequestLogs RequestLogs
 	// RotateLogs rotates the sensor's own logs to the policy's limits and
 	// returns the bytes freed.
 	RotateLogs func(ctx context.Context, maxBytes int64, maxAge time.Duration) (int64, error)
@@ -242,6 +253,8 @@ type Status struct {
 
 	// diskHigh: the free-space rule set the high level (hysteresis).
 	diskHigh bool
+	// diskShort: free space alone set the level (high or critical).
+	diskShort bool
 	// PendingErasures are tenants whose erasure is waiting for in-flight
 	// work.
 	PendingErasures []string `json:"pending_erasures,omitempty"`
@@ -491,11 +504,28 @@ func (j *Janitor) Sweep(ctx context.Context) (Report, error) {
 		rep.FreedBytes += freed
 		fail("logs", err)
 	})
+	requestLogs := func(evict bool) func() {
+		return func() {
+			if j.cfg.RequestLogs == nil {
+				return
+			}
+			n, freed, err := j.cfg.RequestLogs.Sweep(sctx, evict)
+			b.spend(n)
+			rep.Removed[ClassRequestLog] += n
+			rep.FreedBytes += freed
+			fail("request logs", err)
+		}
+	}
+	step("request logs", requestLogs(false))
 	step("tenant erasure", func() { j.eraseTenants(rep.addErr) })
 
 	// Watermarks: measure, answer a high one by evicting the cold cache,
 	// measure again.
 	st := j.assess(pol)
+	if st.diskShort && j.cfg.RequestLogs != nil {
+		step("request logs for space", requestLogs(true))
+		st = j.assess(pol)
+	}
 	if st.Level != WatermarkOK && j.cfg.Packs != nil {
 		step("cold cache", func() {
 			r := j.cfg.Packs.Prune(sctx, PackPolicy{Budget: pol.PackBudgetBytes, MaxUnused: pol.PackMaxUnused, EvictCold: true, Limit: b.left})
@@ -576,7 +606,15 @@ func (j *Janitor) eraseTenant(t string) error {
 			return fmt.Errorf("%d item(s) in flight", inflight)
 		}
 	}
-	return j.cfg.Store.EraseTenant(t)
+	if err := j.cfg.Store.EraseTenant(t); err != nil {
+		return err
+	}
+	// After the key: a request log writer opened before it cannot seal any
+	// more, so nothing is written behind this removal.
+	if j.cfg.RequestLogs != nil {
+		return j.cfg.RequestLogs.EraseTenant(t)
+	}
+	return nil
 }
 
 // assess measures the bytes per class and derives the watermark.
@@ -602,6 +640,9 @@ func (j *Janitor) assess(pol Policy) Status {
 		st.Bytes[ClassContentPack] = n
 		st.Total += n
 	}
+	if j.cfg.RequestLogs != nil {
+		st.Bytes[ClassRequestLog] = j.cfg.RequestLogs.Bytes()
+	}
 	var reasons []string
 	j.mu.Lock()
 	wasHigh := j.diskHigh
@@ -614,11 +655,11 @@ func (j *Janitor) assess(pol Policy) Status {
 	if known {
 		st.FreeBytes, st.FreeFraction = free, frac
 		if free < uint64(j.cfg.Store.opts.CriticalFreeBytes) { //nolint:gosec // defaults make it positive
-			st.Level = WatermarkCritical
+			st.Level, st.diskShort = WatermarkCritical, true
 			reasons = append(reasons, fmt.Sprintf("%d MiB free, below the critical mark", free>>20))
 		} else if frac < highFrac && free < highBytes {
 			st.Level = WatermarkHigh
-			st.diskHigh = true
+			st.diskHigh, st.diskShort = true, true
 			reasons = append(reasons, fmt.Sprintf("%d MiB free (%.0f %% of the volume), below %.0f %% and below %d MiB",
 				free>>20, frac*100, highFrac*100, highBytes>>20))
 		}

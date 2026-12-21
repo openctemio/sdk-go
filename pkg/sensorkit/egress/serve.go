@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/openctemio/sdk-go/pkg/adapt"
+	"github.com/openctemio/sdk-go/pkg/reqlog"
 )
 
 // maxHeaderBytes bounds an HTTP proxy request's header.
@@ -193,6 +194,8 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 	req.Close = true
 	out := &countWriter{w: up}
 	pr := peerOfRecord(rec)
+	sent, status := time.Now(), 0
+	defer func() { f.logRequest(reqlog.KindRequest, rec, sent, req, status) }()
 	if err := req.Write(out); err != nil {
 		f.observeErr(pr, err)
 		_ = up.Close()
@@ -216,6 +219,7 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		// What the reader already buffered is in head too, so it reaches
 		// the client unchanged. The body start is read from that buffer
 		// only: the bounded head read above is the sole read of the host.
+		status = resp.StatusCode
 		f.observeResponse(pr, resp, bufferedBody(hr, resp))
 		_ = up.SetReadDeadline(time.Time{})
 	} else {
@@ -366,6 +370,7 @@ func containsByte(b []byte, v byte) bool {
 func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up net.Conn, rec *Record) {
 	var out, in int64
 	pr := peerOfRecord(rec)
+	f.logRequest(reqlog.KindConnect, rec, time.Now(), nil, 0)
 	// The tunnel holds its connection slots while it is open. It is idle
 	// while it is quiet after the host's answer, and busy again with the
 	// next bytes of the client; while idle, another connection to the host
@@ -379,7 +384,11 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 			// and answered it (what it answered is not known).
 			f.report(pr, adapt.Event{Signal: adapt.Answered, Opaque: true})
 		}
-		return f.acquire(ctx, pr)
+		if err := f.acquire(ctx, pr); err != nil {
+			return err
+		}
+		f.logRequest(reqlog.KindTunnel, rec, time.Now(), nil, 0)
+		return nil
 	})
 	if sl != nil && f.limits.PerHostConns > 0 && f.limits.SlotIdle > 0 {
 		stopIdle := make(chan struct{})
