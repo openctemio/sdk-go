@@ -58,6 +58,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/adapt"
 	"github.com/openctemio/sdk-go/pkg/internal/absname"
 	"github.com/openctemio/sdk-go/pkg/reach"
+	"github.com/openctemio/sdk-go/pkg/runlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
 	"github.com/openctemio/sdk-go/pkg/webscope"
 )
@@ -247,6 +248,11 @@ type Forwarder struct {
 	// target (not toward a vendor host): reached, refused, no route,
 	// timeout, a name that does not resolve.
 	Reach *reach.Recorder
+	// RunLog, when set, counts the connections and requests toward each
+	// target host (not toward a vendor host), the proxy endpoints that
+	// carried them, and the response classes the forwarder reads (the job's
+	// run log, package runlog).
+	RunLog *runlog.Recorder
 
 	scopeLimits scopelimit.Set
 	addrLimits  map[netip.Addr][]string
@@ -597,7 +603,8 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 	rec := &Record{Time: time.Now().UTC(), Protocol: protocol, Host: host, Port: port}
 	canary := protocol == ProtocolCanary
 	target := f.Reach
-	if f.isVendor(normName(host)) || canary {
+	toTarget := !f.isVendor(normName(host)) && !canary
+	if !toTarget {
 		target = nil
 	}
 	addrs, err := f.Resolve(ctx, host, port)
@@ -704,6 +711,7 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 			if ec, ok := c.(EndpointConn); ok {
 				rec.Endpoint = ec.UpstreamEndpoint()
 			}
+			f.noteRunLog(toTarget, host, a, rec.Endpoint)
 			// The connection never outlives the forwarder's context, and a
 			// silent host cannot hold it open (conn_bound.go).
 			if canary {
@@ -743,6 +751,17 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 	rec.Verdict, rec.Reason = Allowed, "dial failed: "+lastErr.Error()
 	f.record(*rec)
 	return nil, nil, lastErr
+}
+
+// noteRunLog records a connection that opened toward a target (not a
+// vendor host, not the canary) in the job's run log: the connection and
+// its first request.
+func (f *Forwarder) noteRunLog(toTarget bool, host string, a netip.Addr, endpoint string) {
+	if !toTarget {
+		return
+	}
+	f.RunLog.Connection(host, a, endpoint)
+	f.RunLog.Request(host, a)
 }
 
 // waitEnded records a connection to host key that ended while it waited

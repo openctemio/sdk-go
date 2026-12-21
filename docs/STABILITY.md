@@ -72,6 +72,7 @@ without a tier fails the job.
 | `pkg/ctis` | CTIS 2.0 types: re-exports `github.com/openctemio/ctis/v2` (generated aliases; the `ctis-parity` CI job fails when they are stale) | Stable, follows CTIS |
 | `pkg/httpsec` | SSRF-safe HTTP clients and URL validation | Stable |
 | `pkg/reach` | Per-target reach outcomes (`Classify`, `ClassifyDNS`, `Recorder`, the job result's reach summary), the polite reach probe (`Probe`) and the network-path self-check (`Control`) | Beta |
+| `pkg/runlog` | A job's run log: requests, connections, first and last request and response classes per host, the checks it ran and how its traffic left (`Recorder`, the job result's `run_log` member) | Experimental |
 | `pkg/webdiff` | The calibrated differ of path discovery: per (directory, shape) baselines of random names, noise bands, confirmation (repeat, random child), hit classification, bounded fetches (`Prober`, `Hit`, `Endpoint`, the gap reasons) | Experimental |
 | `pkg/tlsprobe` | What a host shows in a TLS handshake whether or not it answers HTTP (`Probe`: the leaf as `core.TLSLeaf`, `CertProblem`, and whether one HTTP request was answered, reset or refused), and the dialer through a task's egress proxy (`Dialer`) | Beta |
 | `pkg/conformance` | Fake platform, the sensor conformance suite and the tool (adapter protocol) suite | Stable |

@@ -28,6 +28,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/jobsig"
 	"github.com/openctemio/sdk-go/pkg/reach"
 	"github.com/openctemio/sdk-go/pkg/resource"
+	"github.com/openctemio/sdk-go/pkg/runlog"
 	"github.com/openctemio/sdk-go/pkg/scopelimit"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/egress/upstream"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/executor"
@@ -1415,6 +1416,10 @@ func (p *CommandPoller) executeCommand(ctx context.Context, cmd *Command, jobErr
 	// result carries the summary (reach.Recorder.Metadata).
 	reached := reach.NewRecorder()
 	ctx = reach.WithRecorder(ctx, reached)
+	// What the job sent to each host and the checks it ran (its run log):
+	// the task forwarders and the tools record into it, the result carries
+	// it (runlog.Recorder.Metadata).
+	ctx, runLog := withRunLog(ctx)
 	// Finished targets, reported on every heartbeat while the job runs.
 	progress := NewProgress(0)
 	ctx = WithProgress(ctx, progress)
@@ -1591,7 +1596,7 @@ func (p *CommandPoller) executeCommand(ctx context.Context, cmd *Command, jobErr
 		}
 	}
 	addAdmissionRefusals(reportResult, admission, cmd)
-	addReachMetadata(reportResult, reached)
+	addJobMetadata(reportResult, reached, runLog, egressUsed.get() != nil)
 	p.logOutcome(ctx, cmd, reportResult, err, time.Since(startTime))
 	p.finishLog(ctx, cmd.ID)
 	// The pool's signals go before the result, also when the job failed.
@@ -2847,6 +2852,41 @@ func addReachMetadata(res *CommandResult, rec *reach.Recorder) {
 		res.Metadata = map[string]any{}
 	}
 	maps.Copy(res.Metadata, meta)
+}
+
+// withRunLog gives the job a run log recorder.
+func withRunLog(ctx context.Context) (context.Context, *runlog.Recorder) {
+	r := runlog.NewRecorder()
+	return runlog.WithRecorder(ctx, r), r
+}
+
+// addJobMetadata puts the job's reach summary and run log in the result's
+// metadata.
+func addJobMetadata(res *CommandResult, reached *reach.Recorder, runLog *runlog.Recorder, pooled bool) {
+	addReachMetadata(res, reached)
+	addRunLogMetadata(res, runLog, pooled)
+}
+
+// addRunLogMetadata puts the job's run log in the result's metadata, unless
+// the executor already reported its own. pooled: the job prepared a proxy
+// pool, so traffic that went out at all went through it; otherwise it left
+// directly from the sensor host.
+func addRunLogMetadata(res *CommandResult, rec *runlog.Recorder, pooled bool) {
+	if rec.Empty() {
+		return
+	}
+	if _, ok := res.Metadata[runlog.MetaRunLog]; ok {
+		return
+	}
+	if pooled {
+		rec.SetVia(runlog.ViaProxy)
+	} else {
+		rec.SetVia(runlog.ViaDirect)
+	}
+	if res.Metadata == nil {
+		res.Metadata = map[string]any{}
+	}
+	maps.Copy(res.Metadata, rec.Metadata())
 }
 
 // reachCoverageType makes a full coverage partial when the job's recorder
