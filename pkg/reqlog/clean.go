@@ -75,7 +75,10 @@ func secretWord(s string) bool {
 	}
 	s = strings.ToLower(s)
 	for _, w := range secretWords {
-		if s == w || s == w+"s" || strings.HasSuffix(s, "-"+w) || strings.HasSuffix(s, "_"+w) || strings.HasPrefix(s, w+"-") || strings.HasPrefix(s, w+"_") {
+		if rest, ok := strings.CutPrefix(s, w); ok && (rest == "" || rest == "s" || rest[0] == '-' || rest[0] == '_') {
+			return true
+		}
+		if rest, ok := strings.CutSuffix(s, w); ok && (strings.HasSuffix(rest, "-") || strings.HasSuffix(rest, "_")) {
 			return true
 		}
 	}

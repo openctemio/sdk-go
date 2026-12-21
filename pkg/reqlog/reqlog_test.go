@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -242,5 +243,100 @@ func TestCleanPath(t *testing.T) {
 	}
 	if got := CleanPath("/" + strings.Repeat("é", 600)); len(got) > maxPath {
 		t.Errorf("%d bytes", len(got))
+	}
+}
+
+// SECURITY: once an organization left, nothing of it is written again, not
+// by a job that is still running and not by a chunk being written then.
+func TestEraseTenant_EndsRunningJobs(t *testing.T) {
+	for round := range 20 {
+		s, _ := testStore(t, Options{})
+		big := strings.Repeat("a/", 200)
+		var wg sync.WaitGroup
+		started := make(chan struct{}, 4)
+		stop := make(chan struct{})
+		for i := range 4 {
+			w, err := s.Writer("org-a", "job-"+string(rune('0'+i%2)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wg.Go(func() {
+				for n := 0; ; n++ {
+					select {
+					case <-stop:
+						w.Close()
+						return
+					default:
+					}
+					w.Add(Entry{Host: "app.example.com", Path: "/" + big})
+					if n%20 == 0 { // many chunks, so the erase meets one being written
+						w.mu.Lock()
+						w.flush()
+						w.mu.Unlock()
+					}
+					if n == 40 {
+						started <- struct{}{}
+					}
+				}
+			})
+		}
+		other, err := s.Writer("org-ab", "job-1") // its id starts with the other's
+		if err != nil {
+			t.Fatal(err)
+		}
+		other.Add(Entry{Host: "app.example.com"})
+		for range 4 {
+			<-started
+		}
+		if err := s.EraseTenant("org-a"); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		time.Sleep(2 * time.Millisecond) // the jobs go on for a while
+		close(stop)
+		wg.Wait()
+		if _, err := os.Stat(filepath.Join(s.o.Dir, "org-a")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("round %d: the organization's directory is back: %v", round, err)
+		}
+		if len(s.open) != 1 {
+			t.Fatalf("round %d: open writers left: %v", round, s.open)
+		}
+		other.Close()
+		if got := lines(t, s, "org-ab", "job-1"); len(got) != 2 {
+			t.Fatalf("round %d: another organization lost lines: %v", round, got)
+		}
+	}
+}
+
+func BenchmarkWriterAdd(b *testing.B) {
+	ls, err := localstore.Open(localstore.Options{Dir: b.TempDir(), CreateKey: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = ls.Close() }()
+	s, err := Open(Options{Dir: b.TempDir(), Sealer: func(tenant string) (Sealer, error) { return ls.Sealer(tenant, "reqlog") },
+		DiskLow: func() bool { ok, _ := ls.AcceptsWork(); return !ok }})
+	if err != nil {
+		b.Fatal(err)
+	}
+	paths := make([]string, 4096)
+	for i := range paths {
+		paths[i] = "/app/" + strconv.Itoa(i*7919) + "/wp-content/plugins/name-" + strconv.Itoa(i) + "/readme.txt?v=" + strconv.Itoa(i)
+	}
+	w, err := s.Writer("org-a", "job-1")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var worst time.Duration
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		at := time.Now()
+		w.Add(Entry{Kind: KindRequest, Host: "app.example.com", Addr: "198.51.100.7", Port: 443, Method: "GET", Path: paths[i%len(paths)], Status: 404, Tool: "nuclei"})
+		worst = max(worst, time.Since(at))
+	}
+	lines, dropped := w.Close()
+	b.ReportMetric(float64(worst.Microseconds()), "worst-us")
+	b.ReportMetric(float64(w.stored)/float64(max(lines, 1)), "stored-B/line")
+	if dropped > 0 {
+		b.ReportMetric(float64(dropped), "dropped")
 	}
 }

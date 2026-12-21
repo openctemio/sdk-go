@@ -606,12 +606,15 @@ func (j *Janitor) eraseTenant(t string) error {
 			return fmt.Errorf("%d item(s) in flight", inflight)
 		}
 	}
-	if j.cfg.RequestLogs != nil {
-		if err := j.cfg.RequestLogs.EraseTenant(t); err != nil {
-			return err
-		}
+	if err := j.cfg.Store.EraseTenant(t); err != nil {
+		return err
 	}
-	return j.cfg.Store.EraseTenant(t)
+	// After the key: a request log writer opened before it cannot seal any
+	// more, so nothing is written behind this removal.
+	if j.cfg.RequestLogs != nil {
+		return j.cfg.RequestLogs.EraseTenant(t)
+	}
+	return nil
 }
 
 // assess measures the bytes per class and derives the watermark.

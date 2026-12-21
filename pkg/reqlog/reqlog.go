@@ -157,9 +157,10 @@ type Options struct {
 type Store struct {
 	o  Options
 	mu sync.Mutex
-	// open counts the writers of a job ("tenant/job"): a job in progress is
-	// never removed for space.
-	open map[string]int
+	// open holds the open writers of each job ("tenant/job"): a job in
+	// progress is never removed for space, and an organization that leaves
+	// ends them. Lock order: Writer.mu before Store.mu.
+	open map[string]map[*Writer]bool
 }
 
 // Open returns the store in o.Dir.
@@ -176,7 +177,7 @@ func Open(o Options) (*Store, error) {
 	if o.MaxBytes <= 0 {
 		o.MaxBytes = DefaultMaxBytes
 	}
-	return &Store{o: o, open: map[string]int{}}, nil
+	return &Store{o: o, open: map[string]map[*Writer]bool{}}, nil
 }
 
 func (s *Store) policy(tenant string) Policy {
@@ -230,8 +231,13 @@ func (s *Store) Writer(tenant, job string) (*Writer, error) {
 	if n := len(chunks); n > 0 {
 		next = chunks[n-1] + 1
 	}
-	s.open[tenant+"/"+job]++
-	return &Writer{s: s, tenant: tenant, job: job, dir: dir, seal: seal, seq: next, stored: size}, nil
+	w := &Writer{s: s, tenant: tenant, job: job, dir: dir, seal: seal, seq: next, stored: size}
+	k := tenant + "/" + job
+	if s.open[k] == nil {
+		s.open[k] = map[*Writer]bool{}
+	}
+	s.open[k][w] = true
+	return w, nil
 }
 
 // Writer adds lines to one job's log. Its methods are safe for concurrent
@@ -299,7 +305,11 @@ func (w *Writer) write(v any) bool {
 		return false
 	}
 	if w.zw == nil {
-		w.zw, w.opened = gzip.NewWriter(&w.buf), w.s.o.now()
+		// Fast compression: Add runs in the forwarder's request path.
+		if w.zw, err = gzip.NewWriterLevel(&w.buf, gzip.BestSpeed); err != nil {
+			return false
+		}
+		w.opened = w.s.o.now()
 	}
 	w.raw += len(b) + 1
 	_, err = w.zw.Write(append(b, '\n'))
@@ -379,7 +389,7 @@ func (w *Writer) Close() (lines, dropped int64) {
 	}
 	k := w.tenant + "/" + w.job
 	w.s.mu.Lock()
-	if w.s.open[k]--; w.s.open[k] <= 0 {
+	if delete(w.s.open[k], w); len(w.s.open[k]) == 0 {
 		delete(w.s.open, k)
 	}
 	w.s.mu.Unlock()
@@ -501,7 +511,7 @@ func (s *Store) Sweep(ctx context.Context, evict bool) (removed int, freed int64
 			if ctx.Err() != nil {
 				return removed, freed, ctx.Err()
 			}
-			if !j.IsDir() || !validID(j.Name()) || s.open[t.Name()+"/"+j.Name()] > 0 {
+			if !j.IsDir() || !validID(j.Name()) || len(s.open[t.Name()+"/"+j.Name()]) > 0 {
 				continue
 			}
 			_, size, newest, lerr := listChunks(filepath.Join(s.o.Dir, t.Name(), j.Name()))
@@ -557,10 +567,38 @@ func (s *Store) Bytes() int64 {
 	return n
 }
 
-// EraseTenant removes every log of an organization that left the sensor.
+// end stops the writer for good: its open chunk is dropped and nothing more
+// is written. It waits for a chunk that is being written.
+func (w *Writer) end() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	w.zw, w.raw = nil, 0
+	w.buf = bytes.Buffer{}
+}
+
+// EraseTenant removes every log of an organization that left the sensor. The
+// writers of its running jobs end first, so none of them writes the
+// directory again.
 func (s *Store) EraseTenant(tenant string) error {
 	if !validID(tenant) {
 		return ErrInvalidID
+	}
+	// A writer holds its own lock before the store's (Close), so the
+	// writers are ended without the store's lock.
+	var writers []*Writer
+	s.mu.Lock()
+	for k, ws := range s.open {
+		if strings.HasPrefix(k, tenant+"/") {
+			for w := range ws {
+				writers = append(writers, w)
+			}
+			delete(s.open, k)
+		}
+	}
+	s.mu.Unlock()
+	for _, w := range writers {
+		w.end()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
