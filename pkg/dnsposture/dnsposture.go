@@ -1,8 +1,8 @@
 // Package dnsposture answers lookup jobs of capability check.dns_posture@1
 // (contract package dnsposture): the DNS facts behind the platform's DNS
-// checks, for one registrable domain and names under it. The contract's
-// collector decides what is asked; this package is its DNS client and the
-// job handler.
+// checks, for one registered domain (or a name below one) and names under
+// it. The contract's collector decides what is asked; this package is its DNS
+// client and the job handler.
 //
 // Questions go to the host's recursive resolver over UDP, and over TCP when
 // an answer does not fit. A question to a name server directly goes to port
@@ -254,13 +254,13 @@ func netErr(ctx context.Context, err error) error {
 // target.
 var ErrTargetMismatch = errors.New("dnsposture: the input's domain is not the job's target")
 
-// ErrNotRegistrable: the domain is a public suffix, or a name below a
-// registrable domain.
-var ErrNotRegistrable = errors.New("dnsposture: not a registrable domain")
+// ErrNotRegistrable: the domain is a public suffix, so it belongs to a
+// registry and not to an organization.
+var ErrNotRegistrable = errors.New("dnsposture: a public suffix is not an organization's domain")
 
 // Job answers one lookup job (pkg/lookupjob Handler) for tenantID. target is
 // the job's signed target; the input must ask about exactly that domain,
-// which must be one that is registered at a registry.
+// which must be registered at a registry or below such a domain.
 func (c *Client) Job(ctx context.Context, tenantID, target string, input json.RawMessage) (any, error) {
 	var in contract.Input
 	dec := json.NewDecoder(bytes.NewReader(input))
@@ -286,15 +286,14 @@ func (c *Client) Job(ctx context.Context, tenantID, target string, input json.Ra
 	return contract.Collect(ctx, c, in, c.opts)
 }
 
-// registrable reports whether domain is one label below its public suffix.
+// registrable reports whether domain is below its public suffix.
 // Only the ICANN section of the list counts: a suffix of its private section
 // (a hosting provider's) is a domain that provider registered.
 func registrable(domain string) bool {
 	for rest := domain; ; {
 		suffix, icann := publicsuffix.PublicSuffix(rest)
 		if icann || !strings.Contains(suffix, ".") {
-			below, ok := strings.CutSuffix(domain, "."+suffix)
-			return ok && below != "" && !strings.Contains(below, ".")
+			return strings.HasSuffix(domain, "."+suffix)
 		}
 		_, rest, _ = strings.Cut(suffix, ".") // the suffix of the private suffix
 	}
