@@ -8,6 +8,38 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.55.0 — 2026-12-22
+
+### Added: DNS posture lookups on a shared sensor
+
+- New package `pkg/dnsposture`: answers lookup jobs of capability `check.dns_posture@1` (contract package `dnsposture`). The contract's collector decides what is asked; the package is its DNS client (UDP, then TCP when an answer does not fit; EDNS0, DNSSEC and checking-disabled flags; a second try at the next resolver; 20 questions a second for all jobs together) and the job handler.
+- A host without a readable resolver keeps its sensor: the lookups are off with one line that says why, unless they are required or a wrong resolver was set.
+- A job is refused before anything is asked when its input names another domain than its signed target, or a public suffix. A name server with a private or reserved address is never dialed.
+- `sensorkit.Kit.ServeDNSPosture`: a shared sensor with a pinned job-signing key serves them and reports the capability by default. New settings `SENSOR_DNS_POSTURE` (auto, 0, 1) and `SENSOR_DNS_RESOLVER` (addresses, comma separated; default: the host's resolvers).
+
+### Added: the host's owner can allow private networks with a file
+
+- `sudo touch /etc/openctem/allow-private` on the sensor's host lets it scan private networks; removing the file refuses them again. The sensor follows it without a restart. It counts only when root owns the file and its directory and nobody else can write to them; otherwise it is ignored and the local policy report says why.
+- `SENSOR_ALLOW_PRIVATE_TARGETS=1` works as before. `0` now refuses private targets even when the file exists. A local policy can still refuse them, and a policy's `allow_private: true` still needs the host's consent.
+- The local policy report carries `allow_private_source` (`env` or `file`).
+- It works where the sensor sees the host's `/etc/openctem`: the `docker run` commands that mount it, and a service on the host. Compose with its own policy folder, the multi-sensor kit, Kubernetes and Helm do not mount it; use `SENSOR_ALLOW_PRIVATE_TARGETS=1` there. The report says which one applies (`allow_private_file`).
+- For sensors built on the SDK: `core.HostPrivateTargets` reads the switch, and `core.LiveScanTargetPolicy` is the default scan target policy that follows it. A sensor that builds its own `ScanTargetPolicy` sets `PrivateNow` to follow the file.
+
+### Added: a new sensor knows its organization and its platform before the first contact
+
+- `SENSOR_JOIN` holds the join value of a console install command: the organization the sensor is for, the platform's pairing key, the job-signing root and the private CA fingerprints. It is not a secret. The sensor names the organization when it starts pairing, so only that organization can approve it, and refuses a platform with another key, signing root or CA. A damaged value, or a setting that contradicts it, stops the sensor with one sentence.
+- A platform with several organizations refuses a sensor that names none; the sensor now says to copy the command from the right organization's console.
+- A sensor that meets another platform than its command names waits before it tries again instead of restarting in a loop.
+- For sensors built on the SDK: `pairing.Join`, `pairing.ParseJoin`, `sensorkit.ResolveJoin`, `sensorkit.TrustJoinCA` and `identity.PairOptions.Organization`. The platform reads the organization from release 0.34.0 on.
+
+### Changed: lookup jobs have one poller per capability
+
+- A sensor that serves several lookup capabilities polls once per capability, and every poller answers all of them, so a slow job of one does not hold up another.
+
+### Fixed: a private certificate authority is found through the configured proxy
+
+- A sensor with `SENSOR_CA_SHA256` (or a join value that names a private CA) looked for the platform's CA with a direct connection, so behind `SENSOR_CONTROL_PROXY` it stayed untrusted. It now goes through the same proxy as every platform request.
+
 ## v0.54.0 — 2026-12-22
 
 ### Security: no ready-made scanner command lines
