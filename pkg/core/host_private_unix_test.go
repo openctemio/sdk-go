@@ -211,3 +211,63 @@ func TestHostPrivateFile_SourceOnTheWire(t *testing.T) {
 		t.Fatalf("slim heartbeat lost the source: %+v", status.LocalPolicy)
 	}
 }
+
+// The platform tells the host's owner to create the file only where the
+// sensor would see it: an installation that mounts another folder (Compose,
+// Kubernetes) keeps the environment setting.
+func TestHostPrivateFile_ReportsWhetherTheHostsFileIsSeen(t *testing.T) {
+	file := consentFile(t)
+	dir := filepath.Dir(file)
+	mounts, first := hostMountInfo, hostInitComm
+	t.Cleanup(func() { hostMountInfo, hostInitComm = mounts, first })
+	proc := t.TempDir()
+	hostMountInfo, hostInitComm = filepath.Join(proc, "mountinfo"), filepath.Join(proc, "comm")
+	set := func(mount, comm string) {
+		t.Helper()
+		line := "36 35 98:0 / " + mount + " ro,relatime - ext4 /dev/sda1 rw\n"
+		for path, content := range map[string]string{hostMountInfo: "22 1 0:21 / /proc rw - proc proc rw\n" + line, hostInitComm: comm + "\n"} {
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seen := func() bool { return absentForTest(t).Report().AllowPrivateFile }
+	for _, c := range []struct {
+		name, mount, comm string
+		want              bool
+	}{
+		{"docker, the host's folder mounted", dir, "openctemio-sens", true},
+		{"a service on the host", "/", "systemd", true},
+		{"compose, only its policy folder mounted", dir + "/policy", "openctemio-sens", false},
+		{"kubernetes, one file mounted", dir + "/sensor-policy.yaml", "openctemio-sens", false},
+		{"an image's own folder", "/", "tini", false},
+	} {
+		set(c.mount, c.comm)
+		if got := seen(); got != c.want {
+			t.Errorf("%s: %t, want %t", c.name, got, c.want)
+		}
+	}
+	set(dir, "openctemio-sens")
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: the mode under test
+		t.Fatal(err)
+	}
+	if seen() {
+		t.Error("a folder everyone can write to is offered")
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // G302: the mode under test
+		t.Fatal(err)
+	}
+	status := &SensorStatus{LocalPolicy: absentForTest(t).Report()}
+	slimHeartbeat(status)
+	if !status.LocalPolicy.AllowPrivateFile {
+		t.Error("the heartbeat lost it")
+	}
+}
+
+// The deprecated constant names the same variable, so a sensor configured
+// through it keeps its private targets.
+func TestHostPrivate_TheDeprecatedNameIsTheSameVariable(t *testing.T) {
+	if EnvAllowPrivateTargets != EnvSensorAllowPrivateTargets {
+		t.Fatalf("%s and %s differ: hostPrivate reads only the second", EnvAllowPrivateTargets, EnvSensorAllowPrivateTargets)
+	}
+}

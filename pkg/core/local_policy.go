@@ -1170,6 +1170,11 @@ type LocalPolicyReport struct {
 	// AllowPrivateSource says what opened private targets on this host:
 	// HostPrivateByEnv or HostPrivateByFile; "" while they are refused.
 	AllowPrivateSource string `json:"allow_private_source,omitempty"`
+	// AllowPrivateFile: this sensor sees the host's HostPrivateFile, so
+	// creating it there allows private targets. False where the host's
+	// directory is not mounted (Compose with its own policy folder,
+	// Kubernetes): the environment setting is the way there.
+	AllowPrivateFile bool `json:"allow_private_file,omitempty"`
 	// AllowsPublic and AllowsPrivate say whether the policy can admit a
 	// public, and a private, target at all (research/468 D7), so the
 	// platform refuses at plan time a scan this sensor would refuse at run
@@ -1250,6 +1255,7 @@ type LocalPolicySummary struct {
 func (lp *LocalPolicy) Report() *LocalPolicyReport {
 	r := &LocalPolicyReport{State: LocalPolicyStateAbsent, Required: lp.Required(), KillSwitch: lp.KillSwitchEngaged(),
 		AllowPrivate: lp.AllowsPrivate(), Warnings: lp.Warnings(), Schemas: slices.Clone(LocalPolicySchemas)}
+	r.AllowPrivateFile = hostPrivateFileSeen()
 	if r.AllowPrivate {
 		r.AllowPrivateSource = lp.host().Source
 	}
