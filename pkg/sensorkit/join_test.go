@@ -89,3 +89,13 @@ func TestPairOptions_CarryTheJoinValue(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 }
+
+// The value comes from --join or from SENSOR_JOIN: a refusal names both, so
+// the person finds the one that was used.
+func TestJoinRefusals_NameBothWaysToGiveTheValue(t *testing.T) {
+	for _, err := range []error{joinConflict("SENSOR_CA_SHA256"), pairing.ErrJoinDamaged, pairing.ErrJoinNewer} {
+		if !strings.Contains(err.Error(), "--join or SENSOR_JOIN") {
+			t.Errorf("%q does not name both", err)
+		}
+	}
+}

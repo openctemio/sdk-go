@@ -46,12 +46,12 @@ var (
 	// ErrJoinDamaged: the value was cut or changed on the way.
 	//
 	//nolint:staticcheck // ST1005: the sentence is shown to the operator as is
-	ErrJoinDamaged = errors.New("The --join value is incomplete or was changed. Copy the whole command again.")
+	ErrJoinDamaged = errors.New("The join value (--join or SENSOR_JOIN) is incomplete or was changed. Copy the whole command again.")
 	// ErrJoinNewer: the value says something this sensor must understand
 	// and does not.
 	//
 	//nolint:staticcheck // ST1005: the sentence is shown to the operator as is
-	ErrJoinNewer = errors.New("The --join value is made for a newer sensor. Copy the whole command again, its sensor version included.")
+	ErrJoinNewer = errors.New("The join value (--join or SENSOR_JOIN) is made for a newer sensor. Copy the whole command again, its sensor version included.")
 )
 
 // Join is what an install command tells a new sensor.
