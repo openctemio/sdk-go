@@ -34,7 +34,7 @@ openctem-tool-publish:
       aud: sigstore
   script:
     - go install github.com/openctemio/sdk-go/cmd/openctem@latest
-    - go install github.com/sigstore/cosign/v2/cmd/cosign@v2.5.0
+    - go install github.com/sigstore/cosign/v3/cmd/cosign@v3.1.7
     - export PATH="$PATH:$(go env GOPATH)/bin"
     - test "v$(openctem tool describe --json . | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)" = "$CI_COMMIT_TAG"
     - mkdir -p ~/.docker
