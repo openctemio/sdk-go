@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openctemio/sdk-go/internal/testdisk"
 )
 
 // SensorTenant is the tenant of an organization sensor's own records (it
@@ -227,7 +229,7 @@ func (o Options) withDefaults() Options {
 		o.now = time.Now
 	}
 	if o.space == nil {
-		o.space = diskSpace
+		o.space = volumeSpace
 	}
 	return o
 }
@@ -788,4 +790,13 @@ func (s *Store) forgetGuards(tenant string) {
 	if changed {
 		_ = s.writeMetaLocked()
 	}
+}
+
+// volumeSpace is diskSpace, or the volume a test described
+// (internal/testdisk).
+func volumeSpace(dir string) (space, bool) {
+	if s, ok := testdisk.Get(); ok {
+		return space{freeBytes: s.Free, totalBytes: s.Total, freeFiles: 1 << 20, totalFiles: 1 << 21}, true
+	}
+	return diskSpace(dir)
 }
