@@ -243,7 +243,7 @@ func TestConfig(t *testing.T) {
 	}
 }
 
-// The questions of all jobs share one limit, and a cancelled job stops
+// The questions of all jobs share one limit, and a canceled job stops
 // waiting for it.
 func TestPace(t *testing.T) {
 	c, err := New(Config{Resolvers: []string{testResolver}, PerSecond: 0.001})

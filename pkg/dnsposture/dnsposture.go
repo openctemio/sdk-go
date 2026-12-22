@@ -16,6 +16,7 @@ package dnsposture
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,7 +218,8 @@ func (c *Client) tcp(ctx context.Context, server string, q query) ([]byte, error
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if _, err := conn.Write(append([]byte{byte(len(q.packed) >> 8), byte(len(q.packed))}, q.packed...)); err != nil {
+	framed := binary.BigEndian.AppendUint16(nil, uint16(len(q.packed))) // #nosec G115 -- one question is under 512 bytes
+	if _, err := conn.Write(append(framed, q.packed...)); err != nil {
 		return nil, netErr(ctx, err)
 	}
 	var size [2]byte
