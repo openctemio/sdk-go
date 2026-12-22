@@ -258,6 +258,8 @@ func RegisterSDKSettings(r *settingsreg.Registry) {
 			Description: "Organization enrollment token (octe_..., created under Sensors > Enrollment tokens): a sensor with no identity joins that organization with it, at trust level New. Cannot be combined with SENSOR_PAIRING_CODE or SENSOR_INSTANCE_ENROLLMENT_TOKEN. Ignored once the sensor has an identity."},
 		settingsreg.Setting{Name: EnvEnrollmentTokenFile, Type: settingsreg.Path, Group: "identity",
 			Description: "File holding the organization enrollment token (read once at start; not group- or world-writable). Use instead of SENSOR_ENROLLMENT_TOKEN to keep the token out of the environment; setting both stops the sensor."},
+		settingsreg.Setting{Name: EnvJoin, Type: settingsreg.String, Group: "identity", Validate: validJoin,
+			Description: "The join value of the console's install command: the organization the sensor is for, and the platform's pairing key, job-signing root and private CA fingerprints, checked on the first contact. Not a secret. A setting that names something else than the value stops the sensor. The organization is used only while the sensor has no identity."},
 		settingsreg.Setting{Name: EnvPlatformKey, Type: settingsreg.String, Group: "identity",
 			Description: "Thumbprint of the platform's pairing key (from the install snippet); pairing refuses another key."},
 		settingsreg.Setting{Name: EnvSSLCertFile, Type: settingsreg.Path, Group: "platform", Validate: readableFile,

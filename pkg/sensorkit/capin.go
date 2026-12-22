@@ -130,7 +130,7 @@ func verifyPinnedBundle(bundle, presented []*x509.Certificate, host string, pins
 // against the pin before trusting anything.
 func fetchPlatformCA(ctx context.Context, apiURL *url.URL) (bundle, presented []*x509.Certificate, err error) {
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: httpsec.APIProxy().Func(),
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true, //nolint:gosec // G402 security-review: allow GO-TLS-NOVERIFY the chain captured here is verified against the SENSOR_CA_SHA256 pin by verifyPinnedBundle before anything is trusted
@@ -172,15 +172,20 @@ func fetchPlatformCA(ctx context.Context, apiURL *url.URL) (bundle, presented []
 // probeTrust dials host with the pool and reports whether the chain verifies;
 // unknown is true only when the failure is an unknown authority.
 func probeTrust(ctx context.Context, apiURL *url.URL, pool *x509.CertPool) (ok, unknown bool) {
-	port := apiURL.Port()
-	if port == "" {
-		port = "443"
+	// Through the proxy of platform requests, as every later request goes.
+	tr := &http.Transport{Proxy: httpsec.APIProxy().Func(), TLSHandshakeTimeout: 10 * time.Second,
+		DialContext:     (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: apiURL.Hostname()}}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+apiURL.Host+"/", nil)
+	if err != nil {
+		return false, false
 	}
-	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second},
-		Config: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: apiURL.Hostname()}}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(apiURL.Hostname(), port))
+	// Any HTTP answer means the chain verified.
+	resp, err := (&http.Client{Transport: tr, Timeout: platformCATimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err == nil {
-		_ = c.Close()
+		_ = resp.Body.Close()
 		return true, false
 	}
 	var ua x509.UnknownAuthorityError
@@ -273,6 +278,10 @@ func autoTrustPlatformCA(ctx context.Context, apiURL, stateDir string, pins [][]
 		_, _ = fmt.Fprintf(out, "Trusting the platform's CA %s, pinned by %s.\n", describeCert(c), EnvCASHA256)
 	}
 	setPlatformRoots(pool)
+}
+
+func trustPlatformCA(apiURL, stateDir string, pins [][]byte, out io.Writer) {
+	autoTrustPlatformCA(context.Background(), apiURL, ResolveStateDir(stateDir), pins, out)
 }
 
 func writeFileAtomic(path string, data []byte) error {
