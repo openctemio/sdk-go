@@ -123,7 +123,7 @@ func (e *DefaultCommandExecutor) fetchSource(ctx context.Context, cmd *Command, 
 		}
 		cred = c
 	}
-	co, err := newSourceFetcher(policy.AllowedRoots[0], policy.AllowPrivate).Fetch(ctx, repo, cred)
+	co, err := newSourceFetcher(policy.AllowedRoots[0], policy.privateAllowed()).Fetch(ctx, repo, cred)
 	if err != nil {
 		return nil, fmt.Errorf("fetch code-scan source: %w", err)
 	}
