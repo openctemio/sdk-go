@@ -318,7 +318,7 @@ func RegisterSDKSettings(r *settingsreg.Registry) {
 		settingsreg.Setting{Name: core.EnvRequireLocalPolicy, Type: settingsreg.Bool, Default: "auto", Group: "policy",
 			Description: "true: without a local policy, refuse every job with network targets, custom templates and callbacks. false or unset: without a local policy the sensor follows the platform's signed scope; a local policy only narrows it."},
 		settingsreg.Setting{Name: core.EnvSensorAllowPrivateTargets, Type: settingsreg.Enum, Enum: []string{"", "0", "1"}, Group: "policy",
-			Description: "1 allows private (RFC 1918 / ULA) targets; the local policy must allow them too."},
+			Description: "1 allows private (RFC 1918 / ULA) targets; the local policy must allow them too. Unset, the host's owner allows them with the file " + core.HostPrivateFile + " (made by root, followed without a restart). 0 refuses them whatever the file says."},
 		settingsreg.Setting{Name: core.EnvScanRoots, Type: settingsreg.List, Group: "policy",
 			Description: "Directories code scans may read."},
 		settingsreg.Setting{Name: EnvControlProxy, Type: settingsreg.URL, Secret: true, Group: "network",

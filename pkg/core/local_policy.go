@@ -164,7 +164,8 @@ type LocalPolicyOptions struct {
 }
 
 // LocalPolicy is the loaded sensor-local policy. It is immutable once
-// loaded; only the kill switch file is read live. A nil *LocalPolicy, like
+// loaded; only the kill switch file and the host's private-range switch
+// (HostPrivateTargets) are read live. A nil *LocalPolicy, like
 // an absent one, restricts nothing but the built-in deny list.
 type LocalPolicy struct {
 	present bool
@@ -184,8 +185,11 @@ type LocalPolicy struct {
 	denyNets      []*net.IPNet
 	allowDomains  []domainPattern
 	denyDomains   []domainPattern
-	allowPrivate  bool
+	allowPrivate  bool // the policy's own answer; see privateNow
 	allowLoopback bool // tests only
+	// hostNow reads the host's private-range switch, which must agree too;
+	// nil: allowPrivate already holds the joint answer.
+	hostNow func() HostPrivate
 
 	ports     []portRange // nil: any port
 	portsText string
@@ -493,14 +497,11 @@ func parsePolicy(data []byte, lookup func(string) (string, bool)) (*LocalPolicy,
 
 	sum := sha256.Sum256(data)
 	lp := &LocalPolicy{present: true, digest: "sha256:" + hex.EncodeToString(sum[:]), schema: "v1", managedAccept: managedAccept}
-	envPrivate := privateSwitch(lookup)
+	lp.hostNow = func() HostPrivate { return hostPrivate(lookup) }
 
 	if t := doc.Targets; t != nil {
 		if t.AllowPrivate != nil {
-			lp.allowPrivate = *t.AllowPrivate && envPrivate
-			if *t.AllowPrivate && !envPrivate {
-				lp.warnings = append(lp.warnings, fmt.Sprintf("targets.allow_private is true but %s is not 1: private targets stay refused", EnvSensorAllowPrivateTargets))
-			}
+			lp.allowPrivate = *t.AllowPrivate
 		}
 		if allowAll, err := allowAllEntry(t.Allow); err != nil {
 			return nil, err
@@ -589,11 +590,11 @@ func parsePolicy(data []byte, lookup func(string) (string, bool)) (*LocalPolicy,
 // policyFromEnv builds the shorthand policy (SENSOR_ALLOWED_RANGES,
 // SENSOR_ALLOWED_PORTS). Private ranges follow the private-range switch.
 func policyFromEnv(ranges, ports string, lookup func(string) (string, bool)) (*LocalPolicy, error) {
-	envPrivate := privateSwitch(lookup)
-	lp := &LocalPolicy{present: true, source: LocalPolicySourceEnv, allowPrivate: envPrivate, managedAccept: true}
+	lp := &LocalPolicy{present: true, source: LocalPolicySourceEnv, allowPrivate: true, managedAccept: true,
+		hostNow: func() HostPrivate { return hostPrivate(lookup) }}
 	if ranges != "" {
 		lp.targetsAllowSet = true
-		if err := lp.addTargets(EnvAllowedRanges, splitList(ranges), true, envPrivate); err != nil {
+		if err := lp.addTargets(EnvAllowedRanges, splitList(ranges), true, hostPrivate(lookup).Allowed); err != nil {
 			return nil, err
 		}
 	}
@@ -683,15 +684,18 @@ func (lp *LocalPolicy) WithRequired(required bool) *LocalPolicy {
 	return &cp
 }
 
-// privateSwitch reads the existing private-range switch the way the scan
-// target policy does.
-func privateSwitch(lookup func(string) (string, bool)) bool {
-	for _, name := range []string{EnvSensorAllowPrivateTargets, EnvAllowPrivateTargets} {
-		if v, ok := lookup(name); ok && strings.TrimSpace(v) == "1" {
-			return true
-		}
+// host is the host's private-range switch now, as this policy reads it.
+func (lp *LocalPolicy) host() HostPrivate {
+	if lp != nil && lp.hostNow != nil {
+		return lp.hostNow()
 	}
-	return false
+	return HostPrivateTargets()
+}
+
+// privateNow reports whether an enforced policy admits private targets now:
+// the policy and the host's switch must both allow them.
+func (lp *LocalPolicy) privateNow() bool {
+	return lp.allowPrivate && (lp.hostNow == nil || lp.hostNow().Allowed)
 }
 
 func splitList(s string) []string {
@@ -743,7 +747,7 @@ func (lp *LocalPolicy) addTargets(key string, entries []string, allow, allowPriv
 				}
 				if n.IP.IsPrivate() && !allowPrivate {
 					if key == EnvAllowedRanges {
-						return fmt.Errorf("%s: %s is a private range; also set %s=1 to scan it", key, n, EnvSensorAllowPrivateTargets)
+						return fmt.Errorf("%s: %s is a private range; to scan it also set %s=1 or, as root on this host, create %s", key, n, EnvSensorAllowPrivateTargets, hostPrivatePath)
 					}
 					return fmt.Errorf("%s: %s is a private range; set targets.allow_private: true (and %s=1) to scan it", key, n, EnvSensorAllowPrivateTargets)
 				}
@@ -916,6 +920,13 @@ func (lp *LocalPolicy) Warnings() []string {
 	var out []string
 	if !lp.present {
 		out = absentWarnings(lp.required)
+	}
+	h := lp.host()
+	if h.Problem != "" {
+		out = append(out, h.Problem)
+	}
+	if lp.present && lp.source != LocalPolicySourceEnv && lp.allowPrivate && lp.hostNow != nil && !h.Allowed {
+		out = append(out, fmt.Sprintf("targets.allow_private is true but the host does not allow it (neither %s=1 nor %s): private targets stay refused", EnvSensorAllowPrivateTargets, hostPrivatePath))
 	}
 	return append(out, lp.warnings...)
 }
@@ -1150,12 +1161,15 @@ type LocalPolicyReport struct {
 	KillSwitch bool `json:"kill_switch,omitempty"`
 	// AllowPrivate is true when this sensor admits private targets
 	// (RFC1918, IPv6 ULA) now: the host's private-range switch
-	// (SENSOR_ALLOW_PRIVATE_TARGETS=1) and, with a policy, its
+	// (HostPrivateTargets) and, with a policy, its
 	// targets.allow_private. Sent on every report, absent policy
 	// included, so the platform does not route private targets to a
 	// sensor that would refuse them. An SDK that predates it sends none,
 	// which the platform reads as unknown.
 	AllowPrivate bool `json:"allow_private"`
+	// AllowPrivateSource says what opened private targets on this host:
+	// HostPrivateByEnv or HostPrivateByFile; "" while they are refused.
+	AllowPrivateSource string `json:"allow_private_source,omitempty"`
 	// AllowsPublic and AllowsPrivate say whether the policy can admit a
 	// public, and a private, target at all (research/468 D7), so the
 	// platform refuses at plan time a scan this sensor would refuse at run
@@ -1236,6 +1250,9 @@ type LocalPolicySummary struct {
 func (lp *LocalPolicy) Report() *LocalPolicyReport {
 	r := &LocalPolicyReport{State: LocalPolicyStateAbsent, Required: lp.Required(), KillSwitch: lp.KillSwitchEngaged(),
 		AllowPrivate: lp.AllowsPrivate(), Warnings: lp.Warnings(), Schemas: slices.Clone(LocalPolicySchemas)}
+	if r.AllowPrivate {
+		r.AllowPrivateSource = lp.host().Source
+	}
 	r.AllowsPublic, r.AllowsPrivate = lp.admitsTargetKinds()
 	if !lp.Present() {
 		return r
@@ -1244,7 +1261,7 @@ func (lp *LocalPolicy) Report() *LocalPolicyReport {
 	s := &LocalPolicySummary{
 		TargetsAllow:         -1,
 		TargetsDeny:          len(lp.denyNets) + len(lp.denyDomains),
-		AllowPrivate:         lp.allowPrivate,
+		AllowPrivate:         lp.privateNow(),
 		Ports:                lp.portsText,
 		Tools:                slices.Clone(lp.tools),
 		Checks:               slices.Clone(lp.checks),
@@ -1285,7 +1302,7 @@ func (lp *LocalPolicy) AllowsPrivate() bool {
 	case !lp.Present():
 		return DefaultScanTargetPolicy().AllowPrivate
 	default:
-		return lp.allowPrivate
+		return lp.privateNow()
 	}
 }
 

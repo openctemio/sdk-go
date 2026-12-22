@@ -91,7 +91,7 @@ func (k *Kit) Shared() bool { return k.s.shared }
 // configured one (else the default) with the job's zone rule.
 func sharedScanTargetPolicy(p *core.ScanTargetPolicy) *core.ScanTargetPolicy {
 	if p == nil {
-		p = core.DefaultScanTargetPolicy()
+		p = core.LiveScanTargetPolicy()
 	}
 	c := *p
 	c.Shared, c.Disabled, c.AllowLoopback = true, false, false
