@@ -15,7 +15,7 @@ func headersPolicy(t *testing.T, http string) (*LocalPolicy, error) {
 // The sensor owner's identification headers (policy v1) are read, kept in
 // order, and only their names reach the report.
 func TestLocalPolicyHeadersHeaders(t *testing.T) {
-	lp, err := headersPolicy(t, "http:\n  user_agent: dc1-scan\n  headers:\n    - {name: X-Netops, value: dc1}\n    - {name: ATTT, value: is-here}\n")
+	lp, err := headersPolicy(t, "http:\n  user_agent: dc1-scan\n  headers:\n    - {name: X-Netops, value: dc1}\n    - {name: X-Scan-Team, value: is-here}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
