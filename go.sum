@@ -259,8 +259,8 @@ github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8
 github.com/opencontainers/go-digest v1.0.0/go.mod h1:0JzlMkj0TRzQZfJkVvzbP0HBR3IKzErnv2BNG4W4MAM=
 github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJwooC2xJA040=
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
-github.com/openctemio/contract v1.6.1-0.20261218085703-36572d34330a h1:em2Nymw04M2nqBHsbpK8VQtFLEKQMzFEd/c+Sqnfgxs=
-github.com/openctemio/contract v1.6.1-0.20261218085703-36572d34330a/go.mod h1:HxX5pwiijz4RjtUWUjbqsFMIUPMOPx4kyPnsoXVhwW4=
+github.com/openctemio/contract v1.6.1-0.20261222150824-49b7b86633b2 h1:bFxijyFF5DDs+fXJiKeiJZkJH9I0+Vzxq+gJFYz0Xp0=
+github.com/openctemio/contract v1.6.1-0.20261222150824-49b7b86633b2/go.mod h1:HxX5pwiijz4RjtUWUjbqsFMIUPMOPx4kyPnsoXVhwW4=
 github.com/openctemio/contract/syncfeed v0.0.0-20261203050518-76aa4b6c7dc4 h1:FGby4io+6rvUUIX3Sd0g/8Ij111BoR9vmkNzDxG1Ce0=
 github.com/openctemio/contract/syncfeed v0.0.0-20261203050518-76aa4b6c7dc4/go.mod h1:LNQYWILru2Vrzs6a4uaxhJ75puNw7yszJP3++i8Y0R4=
 github.com/openctemio/ctis/v2 v2.0.5 h1:m/mcbfWvEjmNnNcwltspyRUjU7Q5SmPvinPmYlox7Qs=
