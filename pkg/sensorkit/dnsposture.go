@@ -29,9 +29,14 @@ const (
 	EnvDNSResolver = "SENSOR_DNS_RESOLVER"
 )
 
+// hostResolvConf is where the host's resolvers are read (tests).
+var hostResolvConf = "/etc/resolv.conf"
+
 // ServeDNSPosture makes the kit answer DNS posture lookup jobs and report
-// check.dns_posture@1 when it can (the same rule as CT lookups). It reports
-// whether they are on. Call before Run.
+// check.dns_posture@1 when it can (the same rule as CT lookups). A host whose
+// resolver cannot be read is a usage error only when the operator asked for
+// the lookups or named a resolver. It reports whether they are on. Call
+// before Run.
 func (k *Kit) ServeDNSPosture() (bool, error) {
 	required, off, err := lookupSwitch(EnvDNSPosture, "DNS posture lookups")
 	if err != nil || off {
@@ -43,13 +48,22 @@ func (k *Kit) ServeDNSPosture() (bool, error) {
 		}
 		return false, nil
 	}
-	var cfg dnsposture.Config
+	cfg := dnsposture.Config{ResolvConf: hostResolvConf}
 	if v := strings.TrimSpace(os.Getenv(EnvDNSResolver)); v != "" {
 		cfg.Resolvers = strings.Split(v, ",")
 	}
 	c, err := dnsposture.New(cfg)
-	if err != nil {
+	switch {
+	case err == nil:
+	case len(cfg.Resolvers) > 0:
 		return false, usageError(fmt.Errorf("%s: %w", EnvDNSResolver, err))
+	case required:
+		return false, usageError(fmt.Errorf("%s=1: %w", EnvDNSPosture, err))
+	default:
+		// Nobody asked for the lookups: a host without a resolver the sensor
+		// can read keeps its sensor.
+		_, _ = fmt.Fprintf(k.errw, "  DNS posture lookups: off (%v; set %s to turn them on)\n", err, EnvDNSResolver)
+		return false, nil
 	}
 	k.dnsPosture = c
 	k.Tools().AddCapabilities(contract.Capability)

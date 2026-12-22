@@ -37,8 +37,10 @@ import (
 // Config configures a Client.
 type Config struct {
 	// Resolvers are recursive resolvers (address or address:port), the
-	// first one first. Empty: the name servers of /etc/resolv.conf.
+	// first one first. Empty: the name servers of ResolvConf.
 	Resolvers []string
+	// ResolvConf is a resolv.conf file (default /etc/resolv.conf).
+	ResolvConf string
 	// PerSecond bounds the questions of all jobs together (default 20).
 	PerSecond float64
 }
@@ -70,7 +72,11 @@ func New(cfg Config) (*Client, error) {
 		resolvers = append(resolvers, a)
 	}
 	if len(resolvers) == 0 {
-		f, err := os.Open(resolvConf)
+		path := cfg.ResolvConf
+		if path == "" {
+			path = resolvConf
+		}
+		f, err := os.Open(path) // #nosec G304 -- the host's resolver configuration
 		if err != nil {
 			return nil, fmt.Errorf("dnsposture: no resolver configured: %w", err)
 		}
@@ -104,7 +110,7 @@ func resolverAddress(s string) (string, error) {
 func systemResolvers(r io.Reader) ([]string, error) {
 	b, err := io.ReadAll(io.LimitReader(r, 64<<10))
 	if err != nil {
-		return nil, fmt.Errorf("dnsposture: %s: %w", resolvConf, err)
+		return nil, fmt.Errorf("dnsposture: resolver configuration: %w", err)
 	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
@@ -117,7 +123,7 @@ func systemResolvers(r io.Reader) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("dnsposture: %s names no name server", resolvConf)
+		return nil, errors.New("dnsposture: the resolver configuration names no name server")
 	}
 	return out, nil
 }
@@ -130,7 +136,7 @@ func (c *Client) Ask(ctx context.Context, q contract.Question) (contract.Reply, 
 	servers := c.resolvers
 	if q.Server != "" {
 		a, err := netip.ParseAddr(q.Server)
-		if err != nil || addrscope.IsInternal(a) {
+		if err != nil || a.Zone() != "" || addrscope.IsInternal(a) { // a zone is an interface of this host
 			return contract.Reply{}, errServer
 		}
 		servers = []string{net.JoinHostPort(a.String(), "53")}

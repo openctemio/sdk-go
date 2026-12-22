@@ -1,7 +1,11 @@
 package sensorkit
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/openctemio/contract/ctlookup"
@@ -38,6 +42,45 @@ func TestServeDNSPosture(t *testing.T) {
 	t.Setenv(EnvDNSResolver, "dns.example.com")
 	if _, err := relayKit(t, true, true).ServeDNSPosture(); err == nil {
 		t.Fatal("a resolver by name accepted")
+	}
+}
+
+// A host without a usable resolver keeps its sensor: only what the operator
+// asked for is a usage error.
+func TestServeDNSPostureWithoutAResolver(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "resolv.conf")
+	if err := os.WriteFile(empty, []byte("search example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := hostResolvConf
+	t.Cleanup(func() { hostResolvConf = old })
+	for _, conf := range []string{empty, filepath.Join(dir, "missing")} {
+		hostResolvConf = conf
+		for _, tc := range []struct {
+			name, env, resolver string
+			usage               bool
+		}{
+			{"unset", "", "", false},
+			{"auto", "auto", "", false},
+			{"required", "1", "", true},
+			{"a wrong resolver", "", "dns.example.com", true},
+		} {
+			t.Run(filepath.Base(conf)+"/"+tc.name, func(t *testing.T) {
+				t.Setenv(EnvDNSPosture, tc.env)
+				t.Setenv(EnvDNSResolver, tc.resolver)
+				k := relayKit(t, true, true)
+				var errw bytes.Buffer
+				k.errw = &errw
+				on, err := k.ServeDNSPosture()
+				if on || (err != nil) != tc.usage || slices.Contains(reported(k), dnsposture.Capability) || len(k.lookupServices()) != 0 {
+					t.Fatalf("on %v, %v, reports %v", on, err, reported(k))
+				}
+				if said := strings.Count(errw.String(), "DNS posture lookups: off"); (said == 1) == tc.usage || said > 1 {
+					t.Fatalf("said %q", errw.String())
+				}
+			})
+		}
 	}
 }
 

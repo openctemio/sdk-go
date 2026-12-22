@@ -101,11 +101,20 @@ func TestPrivateSuffixIsNotARegistry(t *testing.T) {
 // The client does not rely on the collector: it refuses to dial an address
 // that is not public.
 func TestClientRefusesPrivateServers(t *testing.T) {
-	w := &wire{t: t}
+	w := &wire{t: t, zone: zones.Zone{Replies: []zones.Reply{}}}
 	c := testClient(t, w)
-	for _, server := range []string{"10.0.0.53", "127.0.0.1", "169.254.169.254", "::1", "fd00:ec2::254", "64:ff9b::a00:1", "240.0.0.1", "0.0.0.0", "ns1.example.com", "192.0.2.1:5353"} {
-		if _, err := c.Ask(context.Background(), contract.Question{Name: "example.com", Type: "SOA", Server: server}); err == nil {
-			t.Errorf("%s: asked", server)
+	for _, server := range []string{"10.0.0.53", "127.0.0.1", "169.254.169.254", "::1", "fd00:ec2::254", "240.0.0.1",
+		// An IPv4 address inside an IPv6 one is judged by the IPv4 address:
+		// mapped, NAT64 (well-known and local-use prefix), 6to4.
+		"::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a00:1", "64:ff9b::10.0.0.1", "64:ff9b:1::a00:1", "2002:a00:1::",
+		// A zone names an interface of this host: never a public server.
+		"fe80::1%eth0", "::ffff:10.0.0.1%eth0", "2001:db8::1%eth0",
+		"0.0.0.0", "ns1.example.com", "192.0.2.1:5353"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, err := c.Ask(ctx, contract.Question{Name: "example.com", Type: "SOA", Server: server})
+		cancel()
+		if !errors.Is(err, errServer) {
+			t.Errorf("%s: %v", server, err)
 		}
 	}
 	if len(w.dialed) != 0 {
