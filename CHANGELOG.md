@@ -8,6 +8,34 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.54.0 — 2026-12-22
+
+### Security: no ready-made scanner command lines
+
+- `PresetScanners`, `NewPresetScanner` and `ListPresetScanners` are removed from `pkg/core`. Their command lines started trivy, betterleaks, semgrep, CodeQL, slither, checkov, bandit, gosec and snyk in the scanned directory, so a repository could configure its own scan: hide results, send the scan or a login to another host, or, with checkov, run code.
+- The scanner wrappers of `pkg/scanners` (removed in v0.17.0) had the same problem.
+
+### Upgrade notes: preset scanners
+
+- Use the scanners of the OpenCTEM sensor. If you start a scanner with `BaseScanner`, remember that it runs in the scanned directory: give it its own configuration and turn off the files it reads there, or scan only repositories you trust.
+
+### Added: a request log on the sensor
+
+- New package `pkg/reqlog`: one line per request a job sent to a target (time, host, address, port, tool, and for plain HTTP the method, path and status), kept compressed and encrypted per organization on the sensor's own disk for 30 days, at most 1 GiB. The forwarder does not open TLS, so HTTPS lines carry no method, path or status. No bodies, headers or query strings; path segments that look like credentials are replaced.
+- On for a daemon with a local store. `SENSOR_REQUEST_LOG=off` turns it off, `SENSOR_REQUEST_LOG_MAX_MB` sets the cap. The janitor removes expired and oldest logs, and half of the log when the disk is needed for results.
+- For sensors built on the SDK: `CommandPoller.SetRequestLog`, `egress.Forwarder.Requests`, `localstore.JanitorConfig.RequestLogs`.
+
+### Added: job results carry a run log of what was sent to each host
+
+- New package `pkg/runlog`: a job's run log (requests, connections, first and last request and response classes per host, the ids of the checks it ran, and whether its traffic left directly or through the proxy pool, with the endpoints that carried it). The command poller keeps one per job and puts it in the result metadata as `run_log` (version 1) when anything was recorded; the platform stores it per task and host so an organization can answer "was this traffic ours?".
+- A confined task's egress forwarder records into it: every connection toward a target host (not a vendor host), each further request it reads or counts on a tunnel, and the status of the answers it reads (plain HTTP only; it cannot see inside TLS).
+- Tools add the checks they ran with `runlog.FromContext(ctx).AddChecks(ids...)`; a tool whose traffic does not go through the forwarder may record its own requests. No bodies, headers, URLs, query strings or credentials are recorded, and no address: the platform decides where the traffic left from.
+
+### Fixed: `openctem import` names the key it needs
+
+- `OPENCTEM_API_KEY` for `openctem import` is a service account key created as "Import only" in the console (platform release with import-only keys); the help and docs/tools/cli.md say so instead of listing permissions a read-only key could never use.
+- A refusal caused by the key's kind names the fix: a read-only key ("API keys are read-only") points to an import-only key; an import-only key used for `targets export` ("This key can only send imports") points to a read key; a key limited to one format says so.
+
 ## v0.53.0 — 2026-12-20
 
 ### Security: Go 1.27.5 and golang.org/x/net 0.64.0

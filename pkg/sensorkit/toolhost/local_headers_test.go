@@ -64,9 +64,9 @@ func TestLocalHeadersPrecedence(t *testing.T) {
 		wantUA string
 	}{
 		{"no job, local only", nil, owner("", "X-Netops", "dc1"), map[string]string{"X-Netops": "dc1"}, ""},
-		{"job only", &core.OrgHTTPPolicy{Headers: map[string]string{"ATTT": "is-here"}}, owner(""), map[string]string{"ATTT": "is-here"}, ""},
-		{"union of distinct names", &core.OrgHTTPPolicy{Headers: map[string]string{"ATTT": "is-here"}}, owner("", "X-Netops", "dc1"),
-			map[string]string{"ATTT": "is-here", "X-Netops": "dc1"}, ""},
+		{"job only", &core.OrgHTTPPolicy{Headers: map[string]string{"X-Scan-Team": "is-here"}}, owner(""), map[string]string{"X-Scan-Team": "is-here"}, ""},
+		{"union of distinct names", &core.OrgHTTPPolicy{Headers: map[string]string{"X-Scan-Team": "is-here"}}, owner("", "X-Netops", "dc1"),
+			map[string]string{"X-Scan-Team": "is-here", "X-Netops": "dc1"}, ""},
 		{"local beats an unlocked job header, any case", &core.OrgHTTPPolicy{Headers: map[string]string{"X-Env": "uat"}}, owner("", "x-env", "dc1"),
 			map[string]string{"x-env": "dc1"}, ""},
 		{"locked job header beats local", &core.OrgHTTPPolicy{Headers: map[string]string{"X-Operator": "saas"}, LockedHeaders: []string{"x-operator"}},
@@ -176,7 +176,7 @@ func TestSharedSensorLocalHeadersNoCrossTenantValues(t *testing.T) {
 	pol := owner("", "X-Netops", "dc1")
 	m := targetHTTPManifest()
 	tenantA := &core.OrgHTTPPolicy{Headers: map[string]string{"X-Tenant-Marker": "alpha-secret-marker"}, UserAgent: "alpha-ua"}
-	tenantB := &core.OrgHTTPPolicy{Headers: map[string]string{"ATTT": "beta"}}
+	tenantB := &core.OrgHTTPPolicy{Headers: map[string]string{"X-Scan-Team": "beta"}}
 	var all []*prepared
 	for _, org := range []*core.OrgHTTPPolicy{tenantA, tenantB, nil, tenantA, tenantB} {
 		p, ierr := prepareWith(t, m, pol, org)
@@ -187,10 +187,10 @@ func TestSharedSensorLocalHeadersNoCrossTenantValues(t *testing.T) {
 	}
 	want := []map[string]string{
 		{"X-Netops": "dc1", "X-Tenant-Marker": "alpha-secret-marker"},
-		{"X-Netops": "dc1", "ATTT": "beta"},
+		{"X-Netops": "dc1", "X-Scan-Team": "beta"},
 		{"X-Netops": "dc1"},
 		{"X-Netops": "dc1", "X-Tenant-Marker": "alpha-secret-marker"},
-		{"X-Netops": "dc1", "ATTT": "beta"},
+		{"X-Netops": "dc1", "X-Scan-Team": "beta"},
 	}
 	for i, p := range all {
 		if !reflect.DeepEqual(p.task.Identity.Headers, want[i]) {
@@ -239,7 +239,7 @@ func TestLocalHeadersRenderOnToolFlags(t *testing.T) {
 	for _, c := range []struct{ name, flag string }{{"nuclei", "-header"}, {"httpx", "-H"}, {"katana", "-H"}} {
 		m := netManifest("-ua", "{{http.user_agent}}", "{{http.headers:"+c.flag+"}}", "{{target.value}}")
 		p, ierr := prepareWith(t, m, owner("dc1-scan", "X-Netops", "dc1", "X-Operator", "mine"),
-			&core.OrgHTTPPolicy{Headers: map[string]string{"X-Operator": "saas", "ATTT": "is-here"}, LockedHeaders: []string{"X-Operator"}})
+			&core.OrgHTTPPolicy{Headers: map[string]string{"X-Operator": "saas", "X-Scan-Team": "is-here"}, LockedHeaders: []string{"X-Operator"}})
 		if ierr != nil {
 			t.Fatal(c.name, ierr)
 		}
@@ -247,7 +247,7 @@ func TestLocalHeadersRenderOnToolFlags(t *testing.T) {
 		if ierr != nil {
 			t.Fatal(ierr)
 		}
-		want := []string{"acme", "-ua", "dc1-scan", c.flag, "ATTT: is-here", c.flag, "X-Netops: dc1", c.flag, "X-Operator: saas", "x"}
+		want := []string{"acme", "-ua", "dc1-scan", c.flag, "X-Netops: dc1", c.flag, "X-Operator: saas", c.flag, "X-Scan-Team: is-here", "x"}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: argv %q, want %q", c.name, got, want)
 		}
@@ -363,7 +363,7 @@ func TestAppliedIdentityReport(t *testing.T) {
 }
 
 func TestMaskIdentityValue(t *testing.T) {
-	for name, masked := range map[string]bool{"X-Api-Key": true, "X-Auth": true, "Session-Id": true, "X-Token": true, "ATTT": false, "X-Netops": false, "X-Operator": false} {
+	for name, masked := range map[string]bool{"X-Api-Key": true, "X-Auth": true, "Session-Id": true, "X-Token": true, "X-Scan-Team": false, "X-Netops": false, "X-Operator": false} {
 		got := tool.MaskIdentityValue(name, "v")
 		if (got == tool.Masked) != masked {
 			t.Errorf("%s: %q", name, got)

@@ -1,5 +1,0 @@
-### Added: job results carry a run log of what was sent to each host
-
-- New package `pkg/runlog`: a job's run log (requests, connections, first and last request and response classes per host, the ids of the checks it ran, and whether its traffic left directly or through the proxy pool, with the endpoints that carried it). The command poller keeps one per job and puts it in the result metadata as `run_log` (version 1) when anything was recorded; the platform stores it per task and host so an organization can answer "was this traffic ours?".
-- A confined task's egress forwarder records into it: every connection toward a target host (not a vendor host), each further request it reads or counts on a tunnel, and the status of the answers it reads (plain HTTP only; it cannot see inside TLS).
-- Tools add the checks they ran with `runlog.FromContext(ctx).AddChecks(ids...)`; a tool whose traffic does not go through the forwarder may record its own requests. No bodies, headers, URLs, query strings or credentials are recorded, and no address: the platform decides where the traffic left from.
