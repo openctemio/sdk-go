@@ -43,6 +43,8 @@ type Pending struct {
 	// SpentCodePrefix: a code (first 4 characters) whose request ended
 	// before this one; it is not sent again.
 	SpentCodePrefix string `json:"spent_code_prefix,omitempty"`
+	// Organization is the organization the request was started for.
+	Organization string `json:"organization,omitempty"`
 }
 
 // LoadPending returns the pairing request in flight, or nil when there is
