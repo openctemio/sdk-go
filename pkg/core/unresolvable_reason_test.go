@@ -47,9 +47,9 @@ func TestRefusalReason_UnresolvableVersusDenied(t *testing.T) {
 	cases := []struct {
 		target, reason, rule string
 	}{
-		{"pop.pti.example", RefusedTargetUnresolvable, ""},
+		{"pop.corp.example", RefusedTargetUnresolvable, ""},
 		{"flaky.example.org", RefusedTargetUnresolvable, ""},
-		{"https://portal.pti.example/login", RefusedTargetUnresolvable, ""},
+		{"https://portal.corp.example/login", RefusedTargetUnresolvable, ""},
 		{"outside.example.org", RefusedTargetDenied, "targets.allow"},
 		{"192.0.2.9", RefusedTargetDenied, "targets.allow"},
 		{"denied.example.org", RefusedTargetDenied, "targets.deny"},
@@ -90,7 +90,7 @@ func TestRefusalReason_AllDeadSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := cmdWith("c", "scan", map[string]any{"scanner": "dnsx", "capability": "resolve.dns@1",
-		"targets": []string{"pop.pti.example", "portal.pti.example"}})
+		"targets": []string{"pop.corp.example", "portal.corp.example"}})
 	adm, err := lp.AdmitCommandTargets(context.Background(), cmd)
 	if err != nil {
 		t.Fatalf("a job of dead names must not be refused: %v", err)
