@@ -77,7 +77,7 @@ func TestJobRefusals(t *testing.T) {
 		"a name of another domain": {"org", "example.com", `{"domain":"example.com","names":["example.org"],"sets":["caa"]}`},
 		"a public suffix":          {"org", "co.uk", `{"domain":"co.uk","names":["example.co.uk"],"sets":["email"]}`},
 		"another public suffix":    {"org", "com.vn", `{"domain":"com.vn","sets":["email"]}`},
-		"a name below a domain":    {"org", "www.example.com", `{"domain":"www.example.com","sets":["email"]}`},
+		"a name outside":           {"org", "mail.example.com", `{"domain":"mail.example.com","names":["www.example.com"],"sets":["caa"]}`},
 	} {
 		if _, err := c.Job(context.Background(), j.tenant, j.target, json.RawMessage(j.input)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -88,10 +88,12 @@ func TestJobRefusals(t *testing.T) {
 	}
 }
 
-// A domain under a suffix of the private section (a hosting provider's) is
-// looked at as the provider's registered domain, not as a registry.
+// A job may name a registered domain or a name below it, which only narrows
+// it: mail.example.com has e-mail records of its own. A suffix of the list's
+// private section (a hosting provider's) is a registered domain too.
 func TestPrivateSuffixIsNotARegistry(t *testing.T) {
-	for d, want := range map[string]bool{"example.com": true, "example.co.uk": true, "github.io": true, "co.uk": false, "a.github.io": false, "example.unknown-tld": true} {
+	for d, want := range map[string]bool{"example.com": true, "example.co.uk": true, "github.io": true, "co.uk": false, "com": false,
+		"a.github.io": true, "mail.example.com": true, "mail.example.co.uk": true, "example.unknown-tld": true} {
 		if got := registrable(d); got != want {
 			t.Errorf("%s: %v", d, got)
 		}
