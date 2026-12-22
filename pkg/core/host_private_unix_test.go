@@ -49,6 +49,7 @@ func absentForTest(t *testing.T) *LocalPolicy {
 // next check on, everywhere the sensor checks a target, without a restart.
 // Removing the file closes them again.
 func TestHostPrivateFile_FollowedLive(t *testing.T) {
+	noLoopback(t)
 	file := consentFile(t)
 	ctx := context.Background()
 	absent := absentForTest(t)
@@ -92,8 +93,10 @@ func TestHostPrivateFile_FollowedLive(t *testing.T) {
 			t.Errorf("%s: the consent file widened a policy that refuses private targets", step)
 		}
 		// Addresses that are never scanned stay refused.
-		if absent.CheckTarget(ctx, "169.254.169.254") == nil || absent.CheckTarget(ctx, "127.0.0.1") == nil {
-			t.Errorf("%s: the consent file opened a built-in refusal", step)
+		for _, never := range []string{"169.254.169.254", "169.254.1.1", "127.0.0.1", "::1"} {
+			if absent.CheckTarget(ctx, never) == nil || policy.CheckTarget(ctx, never) == nil || scan.ValidateNetworkTarget(ctx, never) == nil {
+				t.Errorf("%s: %s is admitted", step, never)
+			}
 		}
 	}
 	check("before", false)
