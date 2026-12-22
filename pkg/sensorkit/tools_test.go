@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openctemio/sdk-go/internal/testdisk"
 	"github.com/openctemio/sdk-go/pkg/conformance"
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/ctis"
@@ -86,9 +87,15 @@ var (
 	}, probe, toolcompat.WithState())
 )
 
+// roomyVolume is far above the store's free-space rule.
+var roomyVolume = testdisk.Space{Free: 200 << 30, Total: 400 << 30}
+
 func TestMain(m *testing.M) {
 	executor.RunLauncherIfRequested()
 	adapter.Dispatch(contractTool, bridgedLegacy, retestContract, loggingTool)
+	// A sensor on a nearly full volume takes no jobs. The tests say how full
+	// theirs is, so they do not fail on a machine with a full disk.
+	testdisk.Set(roomyVolume)
 	os.Exit(m.Run())
 }
 

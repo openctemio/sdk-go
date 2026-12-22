@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openctemio/sdk-go/internal/testdisk"
 	"github.com/openctemio/sdk-go/pkg/conformance"
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/ctis"
@@ -455,5 +456,40 @@ func TestOutboxCommand_DoesNotCreateStoreKey(t *testing.T) {
 	_ = OutboxCommand(OutboxPlan{Enabled: true, Config: clientOutbox(dir)}, false, &out, &errw)
 	if _, err := os.Stat(keyFile); !os.IsNotExist(err) {
 		t.Fatalf("the status command created %s: %v", keyFile, err)
+	}
+}
+
+// The free-space rule holds in the kit: on a volume with less than 15 % and
+// less than 16 GiB free the sensor takes no new job.
+func TestKit_RefusesWorkOnANearlyFullVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		space testdisk.Space
+		takes bool
+	}{
+		{"5 % and 12 GiB free", testdisk.Space{Free: 12 << 30, Total: 240 << 30}, false},
+		{"14 % but 35 GiB free", testdisk.Space{Free: 35 << 30, Total: 242 << 30}, true},
+		{"roomy", roomyVolume, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(testdisk.Set(tc.space))
+			st, err := localstore.Open(localstore.Options{Dir: t.TempDir(), CreateKey: true, Logf: func(string, ...any) {}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			j, err := localstore.NewJanitor(localstore.JanitorConfig{Store: st, Outbox: &stubOutbox{ok: true}, Workspaces: &stubWorkspaces{}, Logf: func(string, ...any) {}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.Sweep(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			k := &Kit{ls: &localStore{store: st}}
+			k.janitorRef.Store(j)
+			if ok, why := k.acceptsWork(); ok != tc.takes || (!ok && !strings.Contains(why, "MiB free")) {
+				t.Fatalf("takes work = %t (%s), want %t", ok, why, tc.takes)
+			}
+		})
 	}
 }
