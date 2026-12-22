@@ -258,3 +258,32 @@ func TestPace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Whatever a server sends, the parser neither panics nor returns a record the
+// contract's bounds do not catch.
+func FuzzParse(f *testing.F) {
+	for _, z := range zones.All() {
+		w := &wire{zone: z}
+		for _, r := range z.Replies {
+			if r.Fail != "" {
+				continue
+			}
+			w := *w
+			m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("example.com."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}, Answers: w.records(r.Records), Authorities: w.records(r.Authority)}
+			if b, err := m.Pack(); err == nil {
+				f.Add(b)
+			}
+		}
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		q, err := newQuery(contract.Question{Name: "example.com", Type: "A"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.answeredBy(b)
+		rep, _, err := q.parse(b)
+		if err == nil && len(rep.Records) > contract.MaxRecords+1 {
+			t.Fatalf("%d records", len(rep.Records))
+		}
+	})
+}

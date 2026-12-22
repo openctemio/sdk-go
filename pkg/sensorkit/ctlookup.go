@@ -10,7 +10,6 @@ package sensorkit
 // setting, never the platform's) and give a Cert Spotter key.
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/openctemio/contract/ctlookup"
 	"github.com/openctemio/sdk-go/pkg/ctlog"
 	"github.com/openctemio/sdk-go/pkg/httpsec"
-	"github.com/openctemio/sdk-go/pkg/lookupjob"
 )
 
 // Environment of the CT lookups.
@@ -45,17 +43,11 @@ const (
 // whose job-signing key or root is pinned (the same rule as the feed
 // relay). It reports whether CT lookups are on. Call before Run.
 func (k *Kit) ServeCTLookup() (bool, error) {
-	required := false
-	switch v := strings.TrimSpace(os.Getenv(EnvCTLookup)); v {
-	case "0":
-		return false, nil
-	case "", "auto":
-	case "1":
-		required = true
-	default:
-		return false, usageError(fmt.Errorf("%s=%q is not recognized: leave it unset (a shared sensor answers the platform's CT lookups), 0 to turn them off, or 1 to require them", EnvCTLookup, v))
+	required, off, err := lookupSwitch(EnvCTLookup, "CT lookups")
+	if err != nil || off {
+		return false, err
 	}
-	if why := k.ctLookupBlocker(); why != "" {
+	if why := k.lookupBlocker("CT lookups"); why != "" {
 		if required {
 			return false, usageError(fmt.Errorf("%s=1: %s", EnvCTLookup, why))
 		}
@@ -72,19 +64,6 @@ func (k *Kit) ServeCTLookup() (bool, error) {
 	k.ctLookup = c
 	k.Tools().AddCapabilities(ctlookup.Capability)
 	return true, nil
-}
-
-// ctLookupBlocker says why this sensor cannot serve CT lookups ("" when it
-// can).
-func (k *Kit) ctLookupBlocker() string {
-	switch why := k.feedRelayBlocker(); {
-	case why == "":
-		return ""
-	case !k.s.shared:
-		return "only a shared (platform) sensor answers CT lookups; an organization's sensor never does"
-	default:
-		return strings.Replace(why, "the feed relay", "CT lookups", 1)
-	}
 }
 
 // ctLookupConfigFromEnv reads the host's CT source settings.
@@ -129,22 +108,4 @@ func httpsURL(v string) error {
 		return fmt.Errorf("%q is not an https base URL without credentials, query or fragment", v)
 	}
 	return nil
-}
-
-// startCTLookup serves CT lookup jobs until ctx ends (no-op when off).
-func (k *Kit) startCTLookup(ctx context.Context) {
-	if k.ctLookup == nil {
-		return
-	}
-	r, err := lookupjob.New(lookupjob.Config{
-		Platform: k.client, Verifier: k.s.jobs,
-		Services: map[string]lookupjob.Service{ctlookup.Capability: {Tool: ctlookup.Tool, Run: k.ctLookup.Job}},
-		Logf:     func(format string, args ...any) { _, _ = fmt.Fprintf(k.errw, format+"\n", args...) },
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(k.errw, "CT lookups off: %v\n", err)
-		return
-	}
-	_, _ = fmt.Fprintf(k.out, "  CT lookups: on (%s)\n", ctlookup.Capability)
-	go r.Run(ctx)
 }

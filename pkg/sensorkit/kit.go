@@ -19,6 +19,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/client"
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/ctlog"
+	"github.com/openctemio/sdk-go/pkg/dnsposture"
 	"github.com/openctemio/sdk-go/pkg/httpsec"
 	"github.com/openctemio/sdk-go/pkg/localstore"
 	"github.com/openctemio/sdk-go/pkg/netctx"
@@ -377,9 +378,11 @@ type Kit struct {
 	// nil: the relay is off.
 	feedRelayOrigins []string
 	// ctLookup: the CT lookup client (ServeCTLookup); nil: off.
-	ctLookup  *ctlog.Client
-	s         settings
-	out, errw io.Writer
+	ctLookup *ctlog.Client
+	// dnsPosture: the DNS posture client (ServeDNSPosture); nil: off.
+	dnsPosture *dnsposture.Client
+	s          settings
+	out, errw  io.Writer
 
 	client *client.Client
 	sensor *core.BaseSensor
@@ -1224,7 +1227,7 @@ func (k *Kit) Run(ctx context.Context) error {
 		close(pollerDone)
 	}
 	k.startFeedRelay(ctx)
-	k.startCTLookup(ctx)
+	k.startLookups(ctx)
 
 	if err := s.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start sensor: %w", err)
