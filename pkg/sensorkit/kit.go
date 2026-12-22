@@ -471,6 +471,22 @@ func applyCATrust(opts Options, join *pairing.Join) error {
 	return TrustJoinCA(envOr(opts.APIURL, EnvAPIURL), opts.StateDir, join, orStderr(opts.Stderr))
 }
 
+// resolvePlatformPath resolves how the sensor reaches and recognizes its
+// platform: the join value, the proxies and the CA. The private CA is looked
+// up through the proxy of platform requests.
+func (k *Kit) resolvePlatformPath() (Proxies, ProxyOptions, error) {
+	opts := ProxyOptions{Control: k.opts.ControlProxy, Content: k.opts.ContentProxy, Scan: k.opts.ScanProxy}
+	if err := k.resolveJoin(); err != nil {
+		return Proxies{}, opts, err
+	}
+	proxies, err := ResolveProxies(opts)
+	if err != nil {
+		return Proxies{}, opts, err
+	}
+	httpsec.SetAPIProxy(proxies.Control)
+	return proxies, opts, applyCATrust(k.opts, k.join)
+}
+
 func New(opts Options) (*Kit, error) {
 	if err := MigrateLegacyEnv(); err != nil {
 		return nil, err
@@ -514,17 +530,8 @@ func New(opts Options) (*Kit, error) {
 	if s.outbox, err = ResolveOutbox(opts.Outbox, opts.OutboxOverrides, true); err != nil {
 		return nil, err
 	}
-	if err := k.resolveJoin(); err != nil {
-		return nil, err
-	}
-	proxyOpts := ProxyOptions{Control: opts.ControlProxy, Content: opts.ContentProxy, Scan: opts.ScanProxy}
-	proxies, err := ResolveProxies(proxyOpts)
+	proxies, proxyOpts, err := k.resolvePlatformPath()
 	if err != nil {
-		return nil, err
-	}
-	// The platform's private CA is looked up the way platform requests go.
-	httpsec.SetAPIProxy(proxies.Control)
-	if err := applyCATrust(opts, k.join); err != nil {
 		return nil, err
 	}
 	if s.templates, err = resolveTemplateKeys(opts.TemplateSigningKeys); err != nil {
