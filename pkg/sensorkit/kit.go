@@ -1673,6 +1673,11 @@ func reasonSuffix(r string) string {
 
 // enableTransportV3 installs sensor protocol v3 for a paired sensor (api
 // RFC-059); the certificate and the pinned CA live next to the key.
+//
+// A shared sensor of the instance stays on v2: the platform serves v3 only
+// to an organization's sensors. The sensor's own enrollment says so
+// (identity.Scope), never an answer of the platform: a refusal on v3 is not
+// a reason to use a weaker transport.
 func (k *Kit) enableTransportV3() error {
 	s := &k.s
 	if s.signer == nil || k.client == nil {
@@ -1682,12 +1687,16 @@ func (k *Kit) enableTransportV3() error {
 	if err != nil {
 		return usageError(err)
 	}
+	shared := s.identity != nil && s.identity.Scope == pairing.ScopeInstance
+	if shared && (mode == client.TransportGRPC || mode == client.TransportHTTPS) {
+		return usageError(fmt.Errorf("%s=%s: this is a shared sensor of the instance, and the platform serves that transport only to an organization's sensors. Unset %s", EnvTransport, mode, EnvTransport))
+	}
 	certDir := ""
 	if s.stateDir != "" {
 		certDir = identity.NewStore(s.stateDir).Dir()
 	}
 	errw := k.errw
-	k.client.EnableTransportV3(client.TransportOptions{Mode: mode, CertDir: certDir,
+	k.client.EnableTransportV3(client.TransportOptions{Mode: mode, Shared: shared, CertDir: certDir,
 		Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(errw, format+"\n", args...) }})
 	return nil
 }
