@@ -16,6 +16,11 @@ import (
 
 // BaseScanner provides a base implementation for scanners.
 // Embed this in your custom scanner to get common functionality.
+//
+// The tool starts in the scanned directory (unless WorkDir says otherwise)
+// and many tools read their configuration there: whoever can write to that
+// directory then decides what is scanned, what is reported and, for some
+// tools, what runs. Pass the tool its own configuration and turn that off.
 type BaseScanner struct {
 	// Basic info
 	name         string
@@ -224,110 +229,4 @@ func (s *BaseScanner) isOKExitCode(code int) bool {
 // SetVerbose sets verbose mode.
 func (s *BaseScanner) SetVerbose(v bool) {
 	s.verbose = v
-}
-
-// =============================================================================
-// Preset Scanner Configs - Ready to use configurations
-// =============================================================================
-
-// PresetScanners contains configurations for popular security tools.
-var PresetScanners = map[string]*BaseScannerConfig{
-	"semgrep": {
-		Name:         "semgrep",
-		Binary:       "semgrep",
-		DefaultArgs:  []string{"scan", "--sarif", "--config", "auto", "{target}"},
-		Timeout:      30 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"sast", "secret"},
-	},
-	"trivy-fs": {
-		Name:         "trivy",
-		Binary:       "trivy",
-		DefaultArgs:  []string{"fs", "--format", "sarif", "{target}"},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0},
-		Capabilities: []string{"sca", "vulnerability"},
-	},
-	"trivy-config": {
-		Name:         "trivy",
-		Binary:       "trivy",
-		DefaultArgs:  []string{"config", "--format", "sarif", "{target}"},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0},
-		Capabilities: []string{"iac", "misconfiguration"},
-	},
-	"betterleaks": {
-		Name:         "betterleaks",
-		Binary:       "betterleaks",
-		DefaultArgs:  []string{"dir", "{target}", "--report-format", "sarif", "--report-path", "-", "--exit-code", "0", "--no-banner"},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"secret"},
-	},
-	"slither": {
-		Name:         "slither",
-		Binary:       "slither",
-		DefaultArgs:  []string{"{target}", "--sarif", "/dev/stdout"},
-		Timeout:      30 * time.Minute,
-		OKExitCodes:  []int{0, 1, 255},
-		Capabilities: []string{"web3", "smart-contract"},
-	},
-	"checkov": {
-		Name:         "checkov",
-		Binary:       "checkov",
-		DefaultArgs:  []string{"-d", "{target}", "-o", "sarif", "--output-file-path", "/dev/stdout"},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"iac", "misconfiguration"},
-	},
-	"bandit": {
-		Name:         "bandit",
-		Binary:       "bandit",
-		DefaultArgs:  []string{"-r", "{target}", "-f", "sarif", "-o", "/dev/stdout"},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"sast"},
-	},
-	"gosec": {
-		Name:         "gosec",
-		Binary:       "gosec",
-		DefaultArgs:  []string{"-fmt", "sarif", "-out", "/dev/stdout", "{target}/..."},
-		Timeout:      15 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"sast"},
-	},
-	"snyk": {
-		Name:         "snyk",
-		Binary:       "snyk",
-		DefaultArgs:  []string{"code", "test", "{target}", "--sarif"},
-		Timeout:      30 * time.Minute,
-		OKExitCodes:  []int{0, 1},
-		Capabilities: []string{"sast", "sca"},
-	},
-	"codeql": {
-		Name:         "codeql",
-		Binary:       "codeql",
-		DefaultArgs:  []string{"database", "analyze", "{target}", "--format=sarif-latest", "--output=/dev/stdout"},
-		Timeout:      60 * time.Minute,
-		OKExitCodes:  []int{0},
-		Capabilities: []string{"sast"},
-	},
-}
-
-// NewPresetScanner creates a scanner from a preset configuration.
-func NewPresetScanner(name string) (*BaseScanner, error) {
-	cfg, ok := PresetScanners[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown preset scanner: %s", name)
-	}
-	return NewBaseScanner(cfg), nil
-}
-
-// ListPresetScanners returns all available preset scanner names.
-func ListPresetScanners() []string {
-	names := make([]string, 0, len(PresetScanners))
-	for name := range PresetScanners {
-		names = append(names, name)
-	}
-	return names
 }
