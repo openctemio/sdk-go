@@ -59,6 +59,10 @@ const (
 	// with no identity joins that organization with it, at trust level New,
 	// with or without an administrator's approval as the token says.
 	EnvEnrollmentToken = "SENSOR_ENROLLMENT_TOKEN"
+	// EnvJoin is the join value of the console's install command (`install
+	// --join`): the organization the sensor is for and the platform's trust
+	// anchors. Not a secret.
+	EnvJoin = "SENSOR_JOIN"
 	// EnvPlatformKey pins the platform's pairing key (its thumbprint).
 	EnvPlatformKey  = "SENSOR_PLATFORM_KEY"
 	EnvKeyAutoRenew = "SENSOR_KEY_AUTORENEW" // true | false; unset: on when the state directory persists

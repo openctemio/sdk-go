@@ -51,6 +51,7 @@ type fakePlatform struct {
 	refuseToken bool
 	lastToken   string
 	lastScope   string
+	lastOrg     string // the organization the last start named
 	finalStatus string // what the poll answers after the first poll
 	// signedJobs is what the signed grant states (and the hello lists);
 	// nil: a platform that does not sign jobs.
@@ -126,6 +127,7 @@ func (f *fakePlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.codes = append(f.codes, req.Code)
 		f.lastToken = req.EnrollmentToken
 		f.lastScope = req.EnrollmentScope
+		f.lastOrg = req.Organization
 		f.starts++
 		if len(f.startReplies) > 0 {
 			reply := f.startReplies[0]

@@ -209,7 +209,7 @@ func (k *Kit) resolveIdentity() error {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.errw, "This sensor has no identity yet; pairing with %s (identity in %s).\n", s.apiURL, store.Dir())
-	id, err = identity.Pair(ctx, identity.PairOptions{
+	id, err = identity.Pair(ctx, k.withJoin(identity.PairOptions{
 		BaseURL:         s.apiURL,
 		Store:           store,
 		Code:            code,
@@ -239,7 +239,7 @@ func (k *Kit) resolveIdentity() error {
 		HoldOnStop: true,
 		Out:        k.errw,
 		UserAgent:  productToken(k.opts.ProductName, k.opts.Version),
-	})
+	}))
 	// The token is single-use and spent (or refused) by now: take it out of
 	// the environment so scanner processes the sensor starts do not inherit
 	// it. A _FILE token was never in the environment.
