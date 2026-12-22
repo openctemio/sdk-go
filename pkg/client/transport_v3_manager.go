@@ -78,6 +78,9 @@ const (
 	ReasonGRPCFailed          = "grpc_failed"
 	ReasonHTTPSUnavailable    = "https_binding_unavailable"
 	ReasonIdentityRefused     = "identity_refused"
+	// ReasonSharedSensor: a shared sensor of the instance; the platform
+	// serves protocol v3 only to an organization's sensors.
+	ReasonSharedSensor = "shared_sensor"
 	// ReasonPlatformCertificate: the gRPC endpoint's certificate does not
 	// verify against the pinned platform CA bundle. Never a fallback.
 	ReasonPlatformCertificate = "platform_certificate_refused"
@@ -124,6 +127,9 @@ var ErrCABundleChanged = errors.New("protocol v3: the platform sent another gRPC
 type TransportOptions struct {
 	// Mode is SENSOR_TRANSPORT.
 	Mode TransportMode
+	// Shared: the sensor is enrolled as a shared sensor of the instance. It
+	// uses protocol v2 and never asks for v3, whatever Mode says.
+	Shared bool
 	// CertDir keeps the client certificate and the pinned CA (0600 files
 	// in an existing 0700 directory, e.g. the identity directory). ""
 	// keeps them in memory.
@@ -196,6 +202,9 @@ type v3Manager struct {
 // EnableTransportV3 installs protocol v3 under the client (key-bound
 // clients only; a bearer-key client stays on v2). StartTransport negotiates.
 func (c *Client) EnableTransportV3(opts TransportOptions) {
+	if opts.Shared {
+		opts.Mode = TransportV2 // no gRPC probes later either
+	}
 	if opts.Mode == "" {
 		opts.Mode = TransportAuto
 	}
@@ -334,6 +343,10 @@ func (m *v3Manager) failed(b Binding, _ error) {
 // negotiate picks the binding (RFC-059 T13).
 func (m *v3Manager) negotiate(ctx context.Context) error {
 	mode := m.opts.Mode
+	if m.opts.Shared {
+		m.set(nil, nil, BindingV2, ReasonSharedSensor)
+		return nil
+	}
 	if mode == TransportV2 {
 		m.set(nil, nil, BindingV2, ReasonForcedByConfig)
 		return nil
