@@ -146,7 +146,7 @@ func (lp *LocalPolicy) rangeCutter(exclusions []netip.Prefix) *rangeCutter {
 	if !lp.Present() {
 		eff = lp.builtinOnly()
 	}
-	c := &rangeCutter{exclusions: exclusions, allowPrivate: eff.allowPrivate, allowLoopback: eff.allowLoopback || httpsec.AllowLoopback}
+	c := &rangeCutter{exclusions: exclusions, allowPrivate: eff.privateNow(), allowLoopback: eff.allowLoopback || httpsec.AllowLoopback}
 	for _, d := range eff.denyNets {
 		if p, ok := prefixOfNet(d); ok {
 			c.deny = append(c.deny, p)

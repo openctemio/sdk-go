@@ -1122,6 +1122,7 @@ func (k *Kit) Run(ctx context.Context) error {
 	defer k.closeClient()
 	stopJanitor := k.startJanitor(ctx)
 	defer stopJanitor()
+	go k.watchHostPrivate(ctx, hostPrivateInterval)
 
 	s, out, errw := k.sensor, k.out, k.errw
 	for _, p := range k.parsers {

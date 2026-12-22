@@ -85,6 +85,11 @@ type ScanTargetPolicy struct {
 	// regardless.
 	AllowPrivate bool
 
+	// PrivateNow, when set, is asked at every check and decides instead of
+	// AllowPrivate (LiveScanTargetPolicy: the host's switch, followed
+	// without a restart).
+	PrivateNow func() bool
+
 	// AllowLoopback permits 127.0.0.0/8 and ::1. Test-only; mirrors
 	// httpsec.AllowLoopback.
 	AllowLoopback bool
@@ -123,8 +128,9 @@ type ScanTargetPolicy struct {
 //
 //   - AllowedRoots from OPENCTEM_SDK_SCAN_ROOTS (unset = sensitive-path
 //     denylist only);
-//   - AllowPrivate when SENSOR_ALLOW_PRIVATE_TARGETS=1, the one switch for
-//     scan targets (the SDK's own egress has its own switch,
+//   - AllowPrivate when the host's owner allows private targets now
+//     (HostPrivateTargets: SENSOR_ALLOW_PRIVATE_TARGETS=1 or the consent
+//     file), the one switch for scan targets (the SDK's own egress has its own switch,
 //     OPENCTEM_SDK_HTTPSEC_ALLOW_PRIVATE, which does not widen targets);
 //   - AllowLoopback follows httpsec.AllowLoopback (test harnesses only).
 func DefaultScanTargetPolicy() *ScanTargetPolicy {
@@ -136,7 +142,7 @@ func DefaultScanTargetPolicy() *ScanTargetPolicy {
 	}
 	return &ScanTargetPolicy{
 		AllowedRoots:  roots,
-		AllowPrivate:  os.Getenv(EnvSensorAllowPrivateTargets) == "1",
+		AllowPrivate:  HostPrivateTargets().Allowed,
 		AllowLoopback: httpsec.AllowLoopback,
 	}
 }
@@ -163,6 +169,14 @@ func CheckEnv() error {
 		}
 	}
 	return nil
+}
+
+// privateAllowed reports whether private targets are admitted now.
+func (p *ScanTargetPolicy) privateAllowed() bool {
+	if p.PrivateNow != nil {
+		return p.PrivateNow()
+	}
+	return p.AllowPrivate
 }
 
 // Validate checks target and returns the value to hand to the scanner: for
@@ -398,7 +412,7 @@ func (p *ScanTargetPolicy) checkHost(ctx context.Context, host string, failClose
 	}
 
 	if ip := net.ParseIP(lower); ip != nil {
-		if httpsec.IsIPBlockedWith(ip, p.AllowPrivate, p.AllowLoopback) {
+		if httpsec.IsIPBlockedWith(ip, p.privateAllowed(), p.AllowLoopback) {
 			return markTarget(RefusedTargetDenied, fmt.Errorf("scan target IP %s is in a blocked range", ip))
 		}
 		if err := p.checkShared(ctx, ip); err != nil {
@@ -434,7 +448,7 @@ func (p *ScanTargetPolicy) checkHost(ctx context.Context, host string, failClose
 		return nil
 	}
 	for _, ip := range ips {
-		if httpsec.IsIPBlockedWith(ip, p.AllowPrivate, p.AllowLoopback) {
+		if httpsec.IsIPBlockedWith(ip, p.privateAllowed(), p.AllowLoopback) {
 			return markTarget(RefusedTargetDenied, fmt.Errorf("scan target host %q resolves to blocked address %s", host, ip))
 		}
 		if err := p.checkShared(ctx, ip); err != nil {
@@ -452,11 +466,11 @@ func (p *ScanTargetPolicy) checkHost(ctx context.Context, host string, failClose
 // overlap iff one contains the other's network address. Each blocked range
 // is probed through IsIPBlockedWith so the toggles apply consistently.
 func (p *ScanTargetPolicy) checkCIDR(n *net.IPNet) error {
-	if httpsec.IsIPBlockedWith(n.IP, p.AllowPrivate, p.AllowLoopback) {
+	if httpsec.IsIPBlockedWith(n.IP, p.privateAllowed(), p.AllowLoopback) {
 		return markTarget(RefusedTargetDenied, fmt.Errorf("scan target range %s includes blocked addresses", n))
 	}
 	for _, blocked := range blockedRangesForOverlap {
-		if n.Contains(blocked.IP) && httpsec.IsIPBlockedWith(blocked.IP, p.AllowPrivate, p.AllowLoopback) {
+		if n.Contains(blocked.IP) && httpsec.IsIPBlockedWith(blocked.IP, p.privateAllowed(), p.AllowLoopback) {
 			return markTarget(RefusedTargetDenied, fmt.Errorf("scan target range %s overlaps blocked range %s", n, blocked))
 		}
 	}

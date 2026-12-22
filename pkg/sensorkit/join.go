@@ -67,7 +67,7 @@ func ResolveJoin(value string, set JoinAnchors) (*pairing.Join, error) {
 }
 
 func joinConflict(name string) error {
-	return usageError(fmt.Errorf("%s and --join name different platforms. Unset %s, or copy the whole command again", name, name))
+	return usageError(fmt.Errorf("%s and the join value (--join or SENSOR_JOIN) name different platforms. Unset %s, or copy the whole command again", name, name))
 }
 
 // validJoin validates SENSOR_JOIN for the settings report.
@@ -94,7 +94,7 @@ func (k *Kit) resolveJoin() error {
 
 func noteJoinIgnored(w io.Writer, j *pairing.Join) {
 	if j != nil && j.Ignored > 0 {
-		_, _ = fmt.Fprintln(w, "Note: the --join value says something this sensor release does not know; it is left out.")
+		_, _ = fmt.Fprintln(w, "Note: the join value (--join or SENSOR_JOIN) says something this sensor release does not know; it is left out.")
 	}
 }
 

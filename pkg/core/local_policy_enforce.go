@@ -586,7 +586,7 @@ func (lp *LocalPolicy) checkIP(ip net.IP, name string) error {
 	if httpsec.IsIPBlockedWith(ip, true, loopback) {
 		return refuse("builtin", "%s is in the built-in deny list", what)
 	}
-	if httpsec.IsIPBlockedWith(ip, false, loopback) && !lp.allowPrivate {
+	if httpsec.IsIPBlockedWith(ip, false, loopback) && !lp.privateNow() {
 		return refuse("targets.allow_private", "%s is a private address", what)
 	}
 	for _, n := range lp.denyNets {
@@ -718,10 +718,11 @@ func (d *domainPattern) String() string {
 // (or private space without the switch) or targets.deny, and, with an
 // allow list, inside one targets.allow range.
 func (lp *LocalPolicy) checkCIDR(n *net.IPNet) error {
-	stp := &ScanTargetPolicy{AllowPrivate: lp.allowPrivate, AllowLoopback: lp.allowLoopback || httpsec.AllowLoopback}
+	private := lp.privateNow()
+	stp := &ScanTargetPolicy{AllowPrivate: private, AllowLoopback: lp.allowLoopback || httpsec.AllowLoopback}
 	if err := stp.checkCIDR(n); err != nil {
 		rule := "builtin"
-		if !lp.allowPrivate && (&ScanTargetPolicy{AllowPrivate: true, AllowLoopback: stp.AllowLoopback}).checkCIDR(n) == nil {
+		if !private && (&ScanTargetPolicy{AllowPrivate: true, AllowLoopback: stp.AllowLoopback}).checkCIDR(n) == nil {
 			rule = "targets.allow_private"
 		}
 		return refuse(rule, "%v", err)

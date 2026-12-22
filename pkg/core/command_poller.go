@@ -1758,7 +1758,7 @@ type DefaultCommandExecutor struct {
 	// leaves it to the parser.
 	assetResolver AssetResolver
 	// targetPolicy validates every scan target before a scanner runs.
-	// nil means DefaultScanTargetPolicy(), captured at construction.
+	// nil means LiveScanTargetPolicy().
 	targetPolicy atomic.Pointer[ScanTargetPolicy]
 	// verbose is atomic: SetVerbose may race with concurrent Execute calls.
 	verbose atomic.Bool
@@ -1949,7 +1949,7 @@ func checkCustomTemplateContents(tpls []EmbeddedTemplate, contents [][]byte) err
 
 // NewDefaultCommandExecutor creates a new default executor.
 //
-// Scan targets are validated with DefaultScanTargetPolicy() (SSRF blocklist,
+// Scan targets are validated with LiveScanTargetPolicy() (SSRF blocklist,
 // filesystem confinement, flag-injection guard); override with
 // SetScanTargetPolicy.
 func NewDefaultCommandExecutor(pusher Pusher) *DefaultCommandExecutor {
@@ -1958,17 +1958,17 @@ func NewDefaultCommandExecutor(pusher Pusher) *DefaultCommandExecutor {
 		collectors: make(map[string]Collector),
 		pusher:     pusher,
 	}
-	e.targetPolicy.Store(DefaultScanTargetPolicy())
+	e.targetPolicy.Store(LiveScanTargetPolicy())
 	return e
 }
 
 // SetScanTargetPolicy replaces the policy used to validate server-supplied
 // scan targets (allowed filesystem roots, private-range opt-in). A nil
-// policy restores DefaultScanTargetPolicy(). Safe to call concurrently with
+// policy restores LiveScanTargetPolicy(). Safe to call concurrently with
 // Execute.
 func (e *DefaultCommandExecutor) SetScanTargetPolicy(p *ScanTargetPolicy) {
 	if p == nil {
-		p = DefaultScanTargetPolicy()
+		p = LiveScanTargetPolicy()
 	}
 	e.targetPolicy.Store(p)
 }
@@ -1978,7 +1978,7 @@ func (e *DefaultCommandExecutor) ScanTargetPolicy() *ScanTargetPolicy {
 	if p := e.targetPolicy.Load(); p != nil {
 		return p
 	}
-	return DefaultScanTargetPolicy()
+	return LiveScanTargetPolicy()
 }
 
 // SetParserRegistry supplies the registry used to convert a scanner's raw
