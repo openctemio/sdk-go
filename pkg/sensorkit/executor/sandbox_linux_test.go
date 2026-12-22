@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -252,6 +253,9 @@ func namespaceTool(mode string, args []string) int {
 	case "seccompsocket":
 		// The browser filter alone, with no sandbox around it: each socket
 		// family it refuses answers EPERM, the ones a browser needs open.
+		// The filter holds for the thread that applies it: stay on it, as the
+		// launcher does.
+		runtime.LockOSThread()
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 			return report(err)
 		}
