@@ -337,6 +337,9 @@ const (
 	// ProblemPairingKeyBusy: another request holds the key right now;
 	// retryable after the Retry-After delay.
 	ProblemPairingKeyBusy ProblemType = "pairing-key-busy"
+	// ProblemPairingOrganizationRequired: a start without a code on a
+	// platform with several organizations named none.
+	ProblemPairingOrganizationRequired ProblemType = "pairing-organization-required"
 )
 
 // ProblemInvalidRequest (ProblemTypeBase): a malformed request body, on the

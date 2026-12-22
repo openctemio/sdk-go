@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -59,7 +60,7 @@ func (ca *testCA) leaf(t *testing.T) tls.Certificate {
 	tpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "platform"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(12 * time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, DNSNames: []string{"platform.test"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -224,5 +225,47 @@ func TestParseCAPins(t *testing.T) {
 	}
 	if _, err := ParseCAPins("zz"); err == nil {
 		t.Fatal("bad hex accepted")
+	}
+}
+
+// A platform with a private CA that only a proxy reaches: the CA is found
+// through the proxy the sensor is configured with, not by a direct
+// connection.
+func TestAutoTrustThroughTheConfiguredProxy(t *testing.T) {
+	root := newTestCA(t, "root", nil)
+	inter := newTestCA(t, "inter", root)
+	var hits, tunnels atomic.Int32
+	direct := platform(t, root, inter, pemOf(root.cert), &hits)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || !strings.HasPrefix(r.Host, "platform.test:") {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		up, err := net.Dial("tcp", direct.Host)
+		if err != nil {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		tunnels.Add(1)
+		w.WriteHeader(http.StatusOK)
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			_ = up.Close()
+			return
+		}
+		go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+		go func() { _, _ = io.Copy(c, up); _ = c.Close() }()
+	}))
+	t.Cleanup(proxy.Close)
+	setting, err := httpsec.ParseProxySetting(proxy.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsec.SetAPIProxy(setting)
+	t.Cleanup(func() { httpsec.SetAPIProxy(httpsec.ProxySetting{}) })
+	u := &url.URL{Scheme: "https", Host: "platform.test:" + direct.Port()} // resolves nowhere: only the proxy knows it
+	out := run(t, u, t.TempDir(), pinOf(root.cert))
+	if hits.Load() != 1 || tunnels.Load() == 0 || !trusted(u) {
+		t.Fatalf("CA fetched %d times through %d tunnels, trusted %t\n%s", hits.Load(), tunnels.Load(), trusted(u), out)
 	}
 }

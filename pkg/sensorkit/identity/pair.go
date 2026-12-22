@@ -37,6 +37,30 @@ var (
 	ErrEnrollmentRefused = errors.New("pairing: the platform refused the enrollment token (unknown, expired, used up or revoked)")
 )
 
+// ErrOrganizationRequired: the platform has several organizations and the
+// install command named none.
+//
+//nolint:staticcheck // ST1005: the sentence is shown to the operator as is
+var ErrOrganizationRequired = errors.New("This platform has several organizations and this command names none. " +
+	"Copy the install command from the console of yours.")
+
+// ErrPlatformTooOldForJoin: the platform does not know the organization a
+// start names.
+//
+//nolint:staticcheck // ST1005: the sentence is shown to the operator as is
+var ErrPlatformTooOldForJoin = errors.New("This platform is too old for this install command. " +
+	"Update the platform, or use the command its own console shows.")
+
+// startRefusal is a refused start in the words of the person who installs
+// the sensor; the platform's answer stays reachable (classifyPairError).
+type startRefusal struct {
+	says error
+	http *httpError
+}
+
+func (e *startRefusal) Error() string   { return e.says.Error() }
+func (e *startRefusal) Unwrap() []error { return []error{e.says, e.http} }
+
 // ErrKeyRegistered: this key was registered to a sensor by an approval, so
 // it can never start another pairing (only an administrator's Re-pair, with
 // a new key, can replace it).
@@ -133,7 +157,11 @@ type PairOptions struct {
 	// RepairSensorID asks to re-pair this existing registration (lost or
 	// stolen key); NewKey makes a fresh key first.
 	RepairSensorID string
-	NewKey         bool
+	// Organization names the organization the install command is for (its
+	// slug, from the join value): only that organization can approve the
+	// request. Not sent with EnrollmentToken, which names one itself.
+	Organization string
+	NewKey       bool
 	// Host describes this host to the administrator (DefaultHostFacts).
 	Host pairing.HostFacts
 	// PlatformKeyPin is the platform pairing key's thumbprint from the
@@ -473,15 +501,32 @@ func pairOnce(ctx context.Context, pc *pairClient, signer *sensorsig.Signer, o *
 	if o.EnrollmentToken != "" && o.OrganizationEnrollment {
 		req.EnrollmentScope = pairing.EnrollmentScopeOrganization
 	}
+	if o.EnrollmentToken == "" {
+		req.Organization = o.Organization
+	}
 	var start pairing.StartResponse
 	if err := pc.do(ctx, *o, http.MethodPost, pairing.StartPath, req, http.StatusCreated, &start); err != nil {
 		var he *httpError
 		if o.EnrollmentToken != "" && errors.As(err, &he) && he.status == http.StatusUnauthorized {
 			return nil, ErrEnrollmentRefused
 		}
+		if errors.As(err, &he) {
+			switch {
+			case he.problem.Name() == protov2.ProblemPairingOrganizationRequired:
+				return nil, &startRefusal{ErrOrganizationRequired, he}
+			case req.Organization != "" && he.status == http.StatusBadRequest:
+				// The platform reads a start strictly: one that does not know
+				// the organization field refuses the request. It is never
+				// sent again without it.
+				return nil, &startRefusal{ErrPlatformTooOldForJoin, he}
+			}
+		}
 		return nil, fmt.Errorf("pairing: start: %w", err)
 	}
 	platformPub, platformNonce, err := pairing.VerifyStart(&start, signer.PublicKey(), commitment, o.PlatformKeyPin, sensorsig.Thumbprint)
+	if errors.Is(err, pairing.ErrPlatformKeyPin) {
+		return nil, fmt.Errorf("this is not the platform the install command was made for, or something answers in its place; nothing was saved (%w)", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +541,7 @@ func pairOnce(ctx context.Context, pc *pairClient, signer *sensorsig.Signer, o *
 	p := &Pending{PairingID: start.PairingID, ExpiresAt: start.ExpiresAt, SAS: sas.String(), KeyID: signer.KeyID(),
 		CodeUsed: o.Code != "", CodePrefix: codePrefix(o.Code), Repair: o.RepairSensorID != "", UserCode: start.UserCode, Link: safeLink(start.VerificationURIComplete),
 		PlatformURL: o.BaseURL, PlatformKey: pairing.Encode(platformPub), SensorNonce: pairing.Encode(nonce), PollSeconds: start.PollSeconds,
-		SpentCodePrefix: o.spentPrefix}
+		SpentCodePrefix: o.spentPrefix, Organization: req.Organization}
 	if err := o.Store.SavePending(p); err != nil {
 		_, _ = fmt.Fprintf(o.Out, "WARNING: the pairing request could not be saved, so a restart cannot resume it: %v\n", err)
 	}
@@ -538,7 +583,7 @@ func resumePending(ctx context.Context, pc *pairClient, signer *sensorsig.Signer
 	// platform's signed grant: it is not resumed.
 	_, nerr := pairing.DecodeFixed(p.SensorNonce, pairing.NonceSize)
 	if kerr != nil || nerr != nil || !pinned || !validID(p.PairingID) || p.KeyID != signer.KeyID() || p.PlatformURL != o.BaseURL ||
-		p.Repair != (o.RepairSensorID != "") || !carriesCode || time.Now().After(p.ExpiresAt.Add(pairConfirmWindow)) {
+		p.Repair != (o.RepairSensorID != "") || (o.EnrollmentToken == "" && p.Organization != o.Organization) || !carriesCode || time.Now().After(p.ExpiresAt.Add(pairConfirmWindow)) {
 		spent := p.CodeUsed && o.Code != "" && p.CodePrefix == codePrefix(o.Code)
 		o.Store.ClearPending()
 		if spent {
@@ -899,6 +944,9 @@ func printInstructions(o PairOptions, expiresAt time.Time, userCode, link, sas, 
 			shown = "from " + o.CodeLabel
 		}
 		_, _ = fmt.Fprintf(w, "\nAttached to pairing code %s: the console's Add sensor dialog shows this sensor.\n", shown)
+	}
+	if o.Organization != "" {
+		_, _ = fmt.Fprintf(w, "  Organization: %s\n", o.Organization)
 	}
 	_, _ = fmt.Fprintf(w, "  Fingerprint: %s    (expires %s)\n", sas, exp)
 	_, _ = fmt.Fprintf(w, "  Key:         %s\n", pairing.KeyFingerprint(keyID))

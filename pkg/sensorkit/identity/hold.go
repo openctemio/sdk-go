@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/openctemio/sdk-go/pkg/sensorproto/pairing"
 )
 
 // HoldFile keeps a pairing stop in the state directory (research/468 D8):
@@ -36,8 +38,8 @@ type Hold struct {
 	// errors name no token or key).
 	Reason string `json:"reason"`
 	// Inputs identifies the settings the stop happened with (a digest of
-	// the platform URL, the enrollment token and the pairing code, never
-	// the values): new settings start pairing at once.
+	// the platform URL, the enrollment token, the pairing code and the
+	// join value's parts, never the values): new settings start pairing at once.
 	Inputs string `json:"inputs"`
 	// Stops is the number of stops in a row (the next hold doubles).
 	Stops int `json:"stops"`
@@ -89,6 +91,14 @@ func holdInputs(o *PairOptions) string {
 		h.Write([]byte(v))
 		h.Write([]byte{0})
 	}
+	// Added later: left out when empty, so a hold of an older release still
+	// counts.
+	for _, v := range []string{o.Organization, o.PlatformKeyPin, o.JobSigningRoot} {
+		if v != "" {
+			h.Write([]byte(v))
+			h.Write([]byte{1})
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -97,7 +107,8 @@ func holdInputs(o *PairOptions) string {
 // platform.
 func holdable(err error) bool {
 	return errors.Is(err, ErrEnrollmentRefused) || errors.Is(err, errGrant) || errors.Is(err, ErrTLSAnchorMismatch) ||
-		errors.Is(err, ErrPlatformUnsignedPairing)
+		errors.Is(err, ErrPlatformUnsignedPairing) || errors.Is(err, pairing.ErrPlatformKeyPin) ||
+		errors.Is(err, ErrJobSigningRootMismatch)
 }
 
 // nextHold is the hold after a stop: holdMin, doubled for each earlier stop

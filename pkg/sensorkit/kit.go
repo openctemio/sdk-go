@@ -74,6 +74,9 @@ type Options struct {
 	// PlatformKey pins the platform's pairing key by its thumbprint
 	// (SENSOR_PLATFORM_KEY); a pairing with another key is refused.
 	PlatformKey string
+	// Join is the join value of the console's install command (SENSOR_JOIN):
+	// the organization a new sensor is for and the platform's trust anchors.
+	Join string
 	// NoAutoPair stops a sensor that has neither an API key nor a paired
 	// identity instead of pairing on first start (api RFC-052).
 	NoAutoPair bool
@@ -371,6 +374,7 @@ type middleware struct {
 // and calls Run.
 type Kit struct {
 	opts Options
+	join *pairing.Join // SENSOR_JOIN; nil when not set
 	// isolation is what ProbeIsolation proved.
 	isolation executor.Posture
 	// feedRelayOrigins: the feed relay's origin allowlist (ServeFeedRelay);
@@ -440,7 +444,7 @@ func (k *Kit) warnLoopback() {
 // opens the outbox. It prints what an operator needs to know (the outbox,
 // a renewed key in use). An error carries the exit code (ExitCode).
 // applyCATrust installs the configured CA bundle and CA fingerprint pin.
-func applyCATrust(opts Options) error {
+func applyCATrust(opts Options, join *pairing.Join) error {
 	if f := envOr(opts.CACertFile, EnvCACertFile); f != "" {
 		pool, err := httpsec.LoadCAFile(f)
 		if err != nil {
@@ -461,9 +465,10 @@ func applyCATrust(opts Options) error {
 		if err != nil {
 			return usageError(fmt.Errorf("%s: %w", EnvCASHA256, err))
 		}
-		autoTrustPlatformCA(context.Background(), envOr(opts.APIURL, EnvAPIURL), ResolveStateDir(opts.StateDir), pins, orStderr(opts.Stderr))
+		trustPlatformCA(envOr(opts.APIURL, EnvAPIURL), opts.StateDir, pins, orStderr(opts.Stderr))
+		return nil
 	}
-	return nil
+	return TrustJoinCA(envOr(opts.APIURL, EnvAPIURL), opts.StateDir, join, orStderr(opts.Stderr))
 }
 
 func New(opts Options) (*Kit, error) {
@@ -509,15 +514,20 @@ func New(opts Options) (*Kit, error) {
 	if s.outbox, err = ResolveOutbox(opts.Outbox, opts.OutboxOverrides, true); err != nil {
 		return nil, err
 	}
-	if err := applyCATrust(opts); err != nil {
-		return nil, err
-	}
-	if s.templates, err = resolveTemplateKeys(opts.TemplateSigningKeys); err != nil {
+	if err := k.resolveJoin(); err != nil {
 		return nil, err
 	}
 	proxyOpts := ProxyOptions{Control: opts.ControlProxy, Content: opts.ContentProxy, Scan: opts.ScanProxy}
 	proxies, err := ResolveProxies(proxyOpts)
 	if err != nil {
+		return nil, err
+	}
+	// The platform's private CA is looked up the way platform requests go.
+	httpsec.SetAPIProxy(proxies.Control)
+	if err := applyCATrust(opts, k.join); err != nil {
+		return nil, err
+	}
+	if s.templates, err = resolveTemplateKeys(opts.TemplateSigningKeys); err != nil {
 		return nil, err
 	}
 	if s.scanEgress, err = ResolveScanEgress(); err != nil {
@@ -675,7 +685,7 @@ func (k *Kit) initSettings() {
 	}
 	for name, v := range map[string]string{EnvAPIURL: opts.APIURL, EnvAPIKey: opts.APIKey, EnvSensorID: opts.SensorID,
 		EnvSensorName: opts.Name, EnvProtocol: opts.Protocol, EnvCACertFile: opts.CACertFile,
-		EnvCAFingerprint: opts.CAFingerprint, EnvPlatformKey: opts.PlatformKey,
+		EnvCAFingerprint: opts.CAFingerprint, EnvPlatformKey: opts.PlatformKey, EnvJoin: opts.Join,
 		EnvTemplateSigningKeys: opts.TemplateSigningKeys, EnvJobSigningKeys: opts.JobSigningKeys, EnvJobSigningRoot: opts.JobSigningRoot, EnvControlProxy: opts.ControlProxy,
 		EnvContentProxy: opts.ContentProxy, EnvScanProxy: opts.ScanProxy, EnvStateDir: opts.StateDir,
 		core.EnvLocalPolicy: opts.LocalPolicyPath} {
