@@ -26,6 +26,7 @@ import (
 	"github.com/openctemio/sdk-go/pkg/reqlog"
 	"github.com/openctemio/sdk-go/pkg/resource"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/executor"
+	"github.com/openctemio/sdk-go/pkg/sensorkit/health"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/identity"
 	settingsreg "github.com/openctemio/sdk-go/pkg/sensorkit/settings"
 	"github.com/openctemio/sdk-go/pkg/sensorproto/pairing"
@@ -407,6 +408,9 @@ type Kit struct {
 	// jobID makes Run run that one command and stop (RunJob).
 	jobID string
 
+	// health writes the sensor's own state to its state directory.
+	health *health.Recorder
+
 	reg *settingsreg.Registry
 	doc *doctor
 
@@ -548,6 +552,7 @@ func New(opts Options) (*Kit, error) {
 	}
 
 	s.stateDir = ResolveStateDir(opts.StateDir)
+	k.health = k.newHealth()
 	if err := k.applyControlDNS(); err != nil {
 		return nil, err
 	}
@@ -1125,6 +1130,7 @@ func (k *Kit) Run(ctx context.Context) error {
 	go k.watchHostPrivate(ctx, hostPrivateInterval)
 
 	s, out, errw := k.sensor, k.out, k.errw
+	k.reportHealth()
 	for _, p := range k.parsers {
 		s.AddParser(p)
 	}

@@ -113,9 +113,8 @@ type AuthGateConfig struct {
 // heartbeat loop reports every outcome to it (Observe). While the key is
 // rejected the gate turns the heartbeat interval into a capped exponential
 // backoff and tells the command poller to stop polling (Rejected); the first
-// accepted heartbeat lifts it. It logs without verbose mode, but only once
-// per backoff step or change of state, never once per request. Safe for
-// concurrent use.
+// accepted heartbeat lifts it. It logs without verbose mode: a rejection once,
+// when it starts, and once when it ends. Safe for concurrent use.
 type AuthGate struct {
 	base, max time.Duration
 	logf      func(format string, args ...any)
@@ -189,11 +188,13 @@ func (g *AuthGate) Observe(err error, keyHint string) time.Duration {
 
 	if status := AuthFailureStatus(err); status != 0 {
 		g.unreachable, g.failures = false, 0
-		g.rejected = true
 		g.step++
 		delay := g.delayFor(g.step)
-		g.logf("%s. Not polling for jobs; next check in %s (attempt %d)",
-			AuthFailureAdvice(err, keyHint), delay.Round(time.Second), g.step)
+		if !g.rejected {
+			g.logf("%s. Not polling for jobs; checking again in %s, then less often, at least every %s. This is said once",
+				AuthFailureAdvice(err, keyHint), delay.Round(time.Second), g.max)
+		}
+		g.rejected = true
 		return delay
 	}
 

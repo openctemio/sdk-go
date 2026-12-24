@@ -209,7 +209,9 @@ func (k *Kit) resolveIdentity() error {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.errw, "This sensor has no identity yet; pairing with %s (identity in %s).\n", s.apiURL, store.Dir())
+	k.health.Set(health.Starting, "", 0, healthStartInterval)
 	id, err = identity.Pair(ctx, k.withJoin(identity.PairOptions{
+		OnWait:          k.pairingHealth,
 		BaseURL:         s.apiURL,
 		Store:           store,
 		Code:            code,

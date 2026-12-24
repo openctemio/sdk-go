@@ -85,6 +85,10 @@ type BaseSensor struct {
 	// (SetLocalStoreReporter).
 	localStore func() *LocalStoreReport
 
+	// heartbeatObserver is told the outcome of every heartbeat
+	// (SetHeartbeatObserver).
+	heartbeatObserver func(HeartbeatOutcome)
+
 	// manifest is the registration state of the sensor manifest (api
 	// RFC-033, manifest.go).
 	manifest manifestState
@@ -483,6 +487,26 @@ func (a *BaseSensor) SetLoadReporter(r LoadReporter) {
 func (a *BaseSensor) SetLocalStoreReporter(f func() *LocalStoreReport) {
 	a.statusMu.Lock()
 	a.localStore = f
+	a.statusMu.Unlock()
+}
+
+// HeartbeatOutcome is one heartbeat as the sensor saw it.
+type HeartbeatOutcome struct {
+	// Err is nil when the platform answered it (also with a pause).
+	Err error
+	// Paused: the platform paused or drained this sensor.
+	Paused bool
+	// ActiveJobs is how many jobs run now.
+	ActiveJobs int
+	// Next is the delay before the next heartbeat.
+	Next time.Duration
+}
+
+// SetHeartbeatObserver calls f after every heartbeat. f must be quick. Call
+// before FirstHeartbeat and Start.
+func (a *BaseSensor) SetHeartbeatObserver(f func(HeartbeatOutcome)) {
+	a.statusMu.Lock()
+	a.heartbeatObserver = f
 	a.statusMu.Unlock()
 }
 
@@ -928,7 +952,24 @@ func (a *BaseSensor) FirstHeartbeat(ctx context.Context) (time.Duration, error) 
 	return next, err
 }
 
-// heartbeatOnce sends one heartbeat and returns the delay before the next and
+// heartbeatOnce sends one heartbeat, tells the observer its outcome, and
+// returns the delay before the next and the heartbeat's error.
+func (a *BaseSensor) heartbeatOnce(ctx context.Context, status *SensorStatus) (time.Duration, error) {
+	next, err := a.heartbeatSend(ctx, status)
+	a.statusMu.RLock()
+	observe, lr := a.heartbeatObserver, a.loadReporter
+	a.statusMu.RUnlock()
+	if observe != nil && ctx.Err() == nil {
+		o := HeartbeatOutcome{Err: err, Paused: a.paused(), Next: next}
+		if lr != nil {
+			o.ActiveJobs = lr.ActiveJobs()
+		}
+		observe(o)
+	}
+	return next, err
+}
+
+// heartbeatSend sends one heartbeat and returns the delay before the next and
 // the heartbeat's error.
 //
 // The report is built first (load snapshot, tool inventory, manifest; the
@@ -936,7 +977,7 @@ func (a *BaseSensor) FirstHeartbeat(ctx context.Context) (time.Duration, error) 
 // control channel's own stats (ControlStats). A heartbeat that fails is not
 // retried with its stale report: the next one follows after
 // HeartbeatRetryDelay instead of the full interval.
-func (a *BaseSensor) heartbeatOnce(ctx context.Context, status *SensorStatus) (time.Duration, error) {
+func (a *BaseSensor) heartbeatSend(ctx context.Context, status *SensorStatus) (time.Duration, error) {
 	next := a.heartbeatInterval
 	if a.pusher == nil {
 		return next, nil
