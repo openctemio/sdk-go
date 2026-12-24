@@ -3,7 +3,6 @@ package client
 import (
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -12,7 +11,7 @@ import (
 // on every negotiation, and keeps its start.
 func TestBlockIsLoggedOnceADay(t *testing.T) {
 	var logged []string
-	m := &v3Manager{state: &atomic.Pointer[v3State]{}, streamGen: make(chan struct{}),
+	m := &v3Manager{streamGen: make(chan struct{}),
 		opts: TransportOptions{Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}}
 	refused := errors.New("refused")
 	for range 50 {
