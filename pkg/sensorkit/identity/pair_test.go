@@ -187,7 +187,9 @@ func (f *fakePlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st := pairing.StatusResponse{Status: f.status}
-		if f.status == pairing.StatusApproved {
+		// The platform repeats the grant after the confirm, so a sensor
+		// whose confirm answer was lost can ask again.
+		if f.status == pairing.StatusApproved || f.status == pairing.StatusCompleted {
 			st.Identity = f.identity()
 			st.Grant = f.signedGrant("approval", st.Identity)
 		}
