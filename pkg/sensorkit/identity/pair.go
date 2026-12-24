@@ -246,15 +246,7 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 	if o.Store == nil || o.BaseURL == "" {
 		return nil, errors.New("pairing: BaseURL and Store are required")
 	}
-	if o.Out == nil {
-		o.Out = os.Stderr
-	}
-	if o.sleep == nil {
-		o.sleep = sleepCtx
-	}
-	if o.rnd == nil {
-		o.rnd = rand.Int64N //nolint:gosec // retry jitter, not a secret
-	}
+	o.setDefaults()
 	if o.EnrollmentToken != "" && (o.Code != "" || o.RepairSensorID != "") {
 		return nil, errors.New("pairing: an instance enrollment token cannot be combined with a pairing code or a re-pair")
 	}
@@ -395,6 +387,18 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 		if err := o.sleep(ctx, d); err != nil {
 			return nil, err
 		}
+	}
+}
+
+func (o *PairOptions) setDefaults() {
+	if o.Out == nil {
+		o.Out = os.Stderr
+	}
+	if o.sleep == nil {
+		o.sleep = sleepCtx
+	}
+	if o.rnd == nil {
+		o.rnd = rand.Int64N //nolint:gosec // retry jitter, not a secret
 	}
 }
 
