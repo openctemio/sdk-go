@@ -8,6 +8,26 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.56.0 — 2026-12-24
+
+### Added: a sensor reports its own health to a local file
+
+- A running sensor writes `health.json` (0600) into its state directory on every heartbeat and while it pairs: starting, waiting for approval, working, refused, or platform not reached. It holds no address, name or key, and nothing is sent.
+- `sensorkit.HealthCommand` reads it for a sensor's `health` command: one line, and exit code 1 when the platform refuses the sensor, has not been reached for more than 5 minutes with no job running, the report is older than three heartbeats, or there is no report. `--live` fails only for an old report and is meant for liveness probes. New package `pkg/sensorkit/health`; new `core.BaseSensor.SetHeartbeatObserver` and `identity.PairOptions.OnWait`.
+- When the state directory cannot be written the sensor warns once and goes on.
+
+### Changed: a refused sensor says so once a day
+
+- A rejected key is logged when the rejection starts, once a day while it lasts, and when it ends. Before, every further check logged the same line again. The same goes for a transport that stays refused.
+- A shared sensor asks for no lookup jobs while its key is rejected. It starts again when a heartbeat is accepted. New: `lookupjob.Config.Gate` and `KeyHint`.
+
+### Fixed: a sensor finishes pairing when the platform's answer is lost
+
+- When the answer to a pairing step does not arrive (a timeout, a closed connection, a 5xx), the sensor repeats that step, also after a restart. Before, a single-use enrollment token could be used up without a sensor to show for it: the platform had created the sensor, but the sensor started over and was refused.
+- The log says so: `The platform's answer was lost. Trying again with the same token until 14:20 UTC.`
+- Repeating the first step needs platform v0.36.2 or later. An older platform refuses the used token, as before; create a new one there.
+- `identity/pairing.json` is now written before the second step and has a new field, `reveal_unanswered`. A file of an older release is read as before.
+
 ## v0.55.1 — 2026-12-22
 
 ### Fixed: a shared sensor works with its default settings
