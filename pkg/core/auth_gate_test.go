@@ -81,11 +81,11 @@ func TestAuthGate_RejectedBacksOffAndRecovers(t *testing.T) {
 			t.Fatal("gate must report rejected")
 		}
 	}
-	logged := lines(buf.String())
 	for range 100 {
 		g.Observe(&statusErr{401}, "rda_ab12…")
 	}
-	if logged = lines(buf.String()); len(logged) != 1 {
+	logged := lines(buf.String())
+	if len(logged) != 1 {
 		t.Fatalf("want one log line for all rejections, got %d:\n%s", len(logged), buf.String())
 	}
 	first := logged[0]
