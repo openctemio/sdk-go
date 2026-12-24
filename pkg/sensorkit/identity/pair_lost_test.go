@@ -114,6 +114,13 @@ func sharedOpts(t *testing.T, l *losing, out io.Writer) PairOptions {
 	o.HTTPClient = &http.Client{Transport: srv.Client().Transport, Timeout: 500 * time.Millisecond}
 	o.EnrollmentToken = testToken
 	o.Retry, o.RetryTransient, o.HoldOnStop = true, true, true
+	waits := 0
+	o.sleep = func(context.Context, time.Duration) error {
+		if waits++; waits > 20 {
+			return errors.New("still not paired after 20 waits")
+		}
+		return nil
+	}
 	return o
 }
 
