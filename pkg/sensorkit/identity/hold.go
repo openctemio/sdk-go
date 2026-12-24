@@ -143,5 +143,6 @@ func waitHold(ctx context.Context, o *PairOptions) error {
 	_, _ = fmt.Fprintf(o.Out, "Pairing is on hold until %s: %s\nA restart does not try sooner. Fix the cause, then change the setting "+
 		"(a new enrollment token or pairing code) to try at once, or remove %s.\n",
 		h.Until.UTC().Format(time.RFC3339), h.Reason, filepath.Join(o.Store.Dir(), HoldFile))
+	o.wait = PairRefused
 	return o.sleep(ctx, left)
 }

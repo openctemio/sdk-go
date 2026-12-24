@@ -309,13 +309,25 @@ func (m *v3Manager) set(svc, ctl sensorv3connect.SensorServiceClient, b Binding,
 
 // block stops all traffic (a hard transport error): see v3State.blocked.
 func (m *v3Manager) block(b Binding, reason string, err error) {
-	m.state.Store(&v3State{binding: b, reason: reason, since: time.Now(), blocked: err})
+	now := time.Now()
+	st := &v3State{binding: b, reason: reason, since: now, blocked: err, said: now}
+	say := true
+	if old := m.state.Load(); old != nil && old.blocked != nil && old.reason == reason {
+		// Not on every negotiation that ends the same: once a day.
+		st.since = old.since
+		if say = now.Sub(old.said) >= core.RefusalLogInterval; !say {
+			st.said = old.said
+		}
+	}
+	m.state.Store(st)
 	m.mu.Lock()
 	m.failures = 0
 	close(m.streamGen)
 	m.streamGen = make(chan struct{})
 	m.mu.Unlock()
-	m.logf("transport: no binding, sending nothing (%s): %v", reason, err)
+	if say {
+		m.logf("transport: no binding, sending nothing (%s): %v", reason, err)
+	}
 }
 
 // failed counts a transport failure of the binding in use.

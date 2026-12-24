@@ -131,6 +131,22 @@ func codePrefix(code string) string {
 	return code
 }
 
+// PairWait is what a pairing waits for.
+type PairWait int
+
+// The waits.
+const (
+	// PairBusy: the platform asked to try again later.
+	PairBusy PairWait = iota
+	// PairApproval: an administrator has to approve the request.
+	PairApproval
+	// PairNotReached: the platform did not answer.
+	PairNotReached
+	// PairRefused: the platform answered no, or its answer was refused here;
+	// trying again soon does not change it.
+	PairRefused
+)
+
 // PairOptions configures Pair.
 type PairOptions struct {
 	// BaseURL is the platform API URL (SENSOR_API_URL).
@@ -207,6 +223,9 @@ type PairOptions struct {
 	// without calling the platform. New settings (another token or code)
 	// end the hold. Off, Pair returns the error.
 	HoldOnStop bool
+	// OnWait is called before every wait of the pairing with what it waits
+	// for and how long; nil: not reported. It must be quick.
+	OnWait func(PairWait, time.Duration)
 	// Out receives the lines a person reads (the code, the fingerprint).
 	Out io.Writer
 	// HTTPClient sends the requests; it is wrapped to sign them. Default:
@@ -218,6 +237,8 @@ type PairOptions struct {
 	UserAgent string
 
 	sleep func(context.Context, time.Duration) error
+	// wait is what the next sleep waits for.
+	wait PairWait
 	// rnd returns a random number in [0, n) (tests inject a fixed one).
 	rnd func(n int64) int64
 	// spentPrefix is the first 4 characters of a code whose request ended;
@@ -374,7 +395,9 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 			}
 			_, _ = fmt.Fprintf(o.Out, "Pairing failed: %v\nRetrying in %s.\n", err, d.Round(time.Second))
 			backoff = min(backoff*2, pairBackoffMax)
+			o.wait = waitFor(err)
 		case pairWait:
+			o.wait = PairRefused
 			d = pairFatalWait + time.Duration(o.rnd(int64(pairFatalWait/2)+1))
 			if msg := err.Error(); msg != lastWait {
 				lastWait = msg
@@ -397,9 +420,29 @@ func (o *PairOptions) setDefaults() {
 	if o.sleep == nil {
 		o.sleep = sleepCtx
 	}
+	if o.OnWait != nil {
+		sleep := o.sleep
+		o.sleep = func(ctx context.Context, d time.Duration) error {
+			o.OnWait(o.wait, d)
+			return sleep(ctx, d)
+		}
+	}
 	if o.rnd == nil {
 		o.rnd = rand.Int64N //nolint:gosec // retry jitter, not a secret
 	}
+}
+
+// waitFor is what a pairing that tries again after err waits for.
+func waitFor(err error) PairWait {
+	var ce *ClockSkewError
+	if errors.As(err, &ce) {
+		return PairRefused
+	}
+	var he *httpError
+	if errors.As(err, &he) && he.status < 500 {
+		return PairBusy
+	}
+	return PairNotReached
 }
 
 // holdStop records a hold for err (a holdable stop), says so once and
@@ -415,6 +458,7 @@ func holdStop(ctx context.Context, o *PairOptions, err error) error {
 	}
 	_, _ = fmt.Fprintf(o.Out, "Pairing stopped: %v\nThe sensor stays up and tries again at %s (a restart waits too). Fix the cause, "+
 		"then change the setting (a new enrollment token or pairing code) to try at once.\n", err, h.Until.UTC().Format(time.RFC3339))
+	o.wait = PairRefused
 	if werr := o.sleep(ctx, time.Until(h.Until)); werr != nil {
 		return err
 	}
@@ -750,6 +794,7 @@ func waitAndConfirm(ctx context.Context, pc *pairClient, signer *sensorsig.Signe
 			return id, err
 		}
 		wait := time.Duration(max(st.PollSeconds, p.PollSeconds, 2)) * time.Second
+		o.wait = PairApproval
 		if err := o.sleep(ctx, min(wait, 30*time.Second)); err != nil {
 			return nil, err
 		}

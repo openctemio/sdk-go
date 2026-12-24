@@ -19,6 +19,7 @@ import (
 
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/httpsec"
+	"github.com/openctemio/sdk-go/pkg/sensorkit/health"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/identity"
 	"github.com/openctemio/sdk-go/pkg/sensorproto/pairing"
 	"github.com/openctemio/sdk-go/pkg/sensorsig"
@@ -209,7 +210,9 @@ func (k *Kit) resolveIdentity() error {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.errw, "This sensor has no identity yet; pairing with %s (identity in %s).\n", s.apiURL, store.Dir())
+	k.health.Set(health.Starting, "", 0, healthStartInterval)
 	id, err = identity.Pair(ctx, k.withJoin(identity.PairOptions{
+		OnWait:          k.pairingHealth,
 		BaseURL:         s.apiURL,
 		Store:           store,
 		Code:            code,
