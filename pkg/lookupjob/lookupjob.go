@@ -104,6 +104,14 @@ type Service struct {
 	Timeout time.Duration
 }
 
+// Gate knows whether the platform refuses the sensor's key (*core.AuthGate).
+// The heartbeat checks again and opens it.
+type Gate interface {
+	Rejected() bool
+	// MarkRejected records a refusal the runner met first, and logs it.
+	MarkRejected(err error, keyHint string)
+}
+
 // Config configures a Runner.
 type Config struct {
 	Platform Platform
@@ -112,6 +120,10 @@ type Config struct {
 	Services map[string]Service
 	// Interval between polls when there is no job (default 5 s).
 	Interval time.Duration
+	// Gate stops the polls while the platform refuses the key (nil: polls go on).
+	Gate Gate
+	// KeyHint names the key in the gate's log line.
+	KeyHint string
 	// Logf logs one line (nil: discarded).
 	Logf func(format string, args ...any)
 }
@@ -160,12 +172,28 @@ func (r *Runner) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		// A refused key: every poll would be refused too.
+		if r.cfg.Gate != nil && r.cfg.Gate.Rejected() {
+			t.Reset(r.cfg.Interval)
+			continue
+		}
 		served, wait, err := r.runOnce(ctx)
 		if err != nil && ctx.Err() == nil {
-			r.cfg.Logf("lookup jobs: %v", err)
+			r.report(err)
 		}
 		t.Reset(r.nextPoll(served, wait, err))
 	}
+}
+
+// report logs a failed poll. A refused key (401) goes to the gate, which logs
+// it once for the whole sensor; 403 is about lookup jobs only.
+func (r *Runner) report(err error) {
+	var sc statusCoder
+	if r.cfg.Gate != nil && errors.As(err, &sc) && sc.HTTPStatusCode() == http.StatusUnauthorized {
+		r.cfg.Gate.MarkRejected(err, r.cfg.KeyHint)
+		return
+	}
+	r.cfg.Logf("lookup jobs: %v", err)
 }
 
 // nextPoll: at once after a served job (more may be queued), else the

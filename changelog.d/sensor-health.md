@@ -7,3 +7,4 @@
 ### Changed: a refused sensor says so once a day
 
 - A rejected key is logged when the rejection starts, once a day while it lasts, and when it ends. Before, every further check logged the same line again. The same goes for a transport that stays refused.
+- A shared sensor asks for no lookup jobs while its key is rejected. It starts again when a heartbeat is accepted. New: `lookupjob.Config.Gate` and `KeyHint`.

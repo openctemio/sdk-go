@@ -120,6 +120,7 @@ func (k *Kit) startLookups(ctx context.Context) {
 	}
 	r, err := lookupjob.New(lookupjob.Config{
 		Platform: k.client, Verifier: k.s.jobs, Services: services,
+		Gate: k.sensor.AuthGate(), KeyHint: k.client.APIKeyHint(),
 		Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(k.errw, format+"\n", args...) },
 	})
 	if err != nil {

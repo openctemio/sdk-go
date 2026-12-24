@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/openctemio/sdk-go/pkg/jobsig"
@@ -143,4 +146,97 @@ func TestNextPoll(t *testing.T) {
 	if d := r.nextPoll(false, 0, errors.New("x")); d != 5*time.Second {
 		t.Errorf("error: %s", d)
 	}
+}
+
+type statusErr int
+
+func (e statusErr) Error() string       { return http.StatusText(int(e)) }
+func (e statusErr) HTTPStatusCode() int { return int(e) }
+
+// refusing answers every poll with a status, or with no job.
+type refusing struct {
+	fakePlatform
+	status int
+	polls  int
+}
+
+func (p *refusing) NextLookup(context.Context) (*Job, time.Duration, error) {
+	p.polls++
+	if p.status != 0 {
+		return nil, 0, statusErr(p.status)
+	}
+	return nil, 0, nil
+}
+
+type fakeGate struct {
+	mu       sync.Mutex
+	rejected bool
+	marks    int
+}
+
+func (g *fakeGate) Rejected() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.rejected
+}
+
+func (g *fakeGate) MarkRejected(error, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rejected = true
+	g.marks++
+}
+
+func (g *fakeGate) lift() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rejected = false
+}
+
+// A refused key: one poll finds out and tells the gate, which logs it; after
+// that the runner asks nothing and logs nothing until the gate opens.
+func TestRunnerStopsPollingWhileTheKeyIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, g, lines := &refusing{status: http.StatusUnauthorized}, &fakeGate{}, 0
+		r, err := New(Config{
+			Platform: p, Verifier: fakeVerifier{}, Gate: g, Interval: 5 * time.Second,
+			Services: map[string]Service{"lookup.ct@1": {Tool: "ctlog", Run: func(context.Context, string, string, json.RawMessage) (any, error) { return nil, nil }}},
+			Logf:     func(string, ...any) { lines++ },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		go r.Run(ctx)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if p.polls != 1 || g.marks != 1 || lines != 0 {
+			t.Errorf("polls=%d marks=%d lines=%d, want 1, 1 and 0", p.polls, g.marks, lines)
+		}
+		p.status = 0
+		g.lift()
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		if p.polls < 2 {
+			t.Error("no poll after the platform accepted the key again")
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// 403 is about lookup jobs only ("this sensor may not"): the other work goes on.
+func TestRunnerKeepsTheGateOpenOnForbidden(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, g := &refusing{status: http.StatusForbidden}, &fakeGate{}
+		r := &Runner{cfg: Config{Platform: p, Gate: g, Interval: 5 * time.Second, Logf: func(string, ...any) {}}}
+		ctx, cancel := context.WithCancel(t.Context())
+		go r.Run(ctx)
+		time.Sleep(time.Minute)
+		cancel()
+		synctest.Wait()
+		if g.marks != 0 || p.polls != 1 {
+			t.Errorf("marks=%d polls=%d, want 0 and 1", g.marks, p.polls)
+		}
+	})
 }
