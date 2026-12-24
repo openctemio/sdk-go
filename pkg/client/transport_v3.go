@@ -60,6 +60,8 @@ type v3State struct {
 	reason  string
 	since   time.Time
 	blocked error
+	// said is when the block was last logged.
+	said time.Time
 }
 
 // maxV3RequestBytes bounds a request body the round tripper reads (the v2

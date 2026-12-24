@@ -47,7 +47,10 @@ func (k *Kit) reportHealth() {
 // heartbeatHealth is the state after a heartbeat. transport is why the
 // transport in use is not the first choice: identity_refused means that every
 // call but the heartbeat is refused. The platform refuses a paused sensor's
-// calls the same way, and a paused sensor is healthy.
+// calls the same way, and a paused sensor is healthy. So is a disabled one
+// here: protocol v2 answers its heartbeat like a paused sensor's, and v3 has
+// no answer of its own for it either. A reason in the pause answer would let
+// a sensor tell the two apart.
 func heartbeatHealth(o core.HeartbeatOutcome, transport string) (health.State, string) {
 	switch status := core.AuthFailureStatus(o.Err); {
 	case status != 0:

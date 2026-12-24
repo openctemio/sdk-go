@@ -22,6 +22,9 @@ const (
 	DefaultAuthBackoffBase = 30 * time.Second
 	// DefaultAuthBackoffMax caps the delay between re-checks.
 	DefaultAuthBackoffMax = 10 * time.Minute
+	// RefusalLogInterval is how often a refusal that lasts is logged again:
+	// a log cut by rotation still shows it.
+	RefusalLogInterval = 24 * time.Hour
 )
 
 // httpStatusError is implemented by errors that carry an HTTP status, such as
@@ -113,15 +116,18 @@ type AuthGateConfig struct {
 // heartbeat loop reports every outcome to it (Observe). While the key is
 // rejected the gate turns the heartbeat interval into a capped exponential
 // backoff and tells the command poller to stop polling (Rejected); the first
-// accepted heartbeat lifts it. It logs without verbose mode: a rejection once,
-// when it starts, and once when it ends. Safe for concurrent use.
+// accepted heartbeat lifts it. It logs without verbose mode: a rejection
+// when it starts, once a day while it lasts, and when it ends. Safe for concurrent use.
 type AuthGate struct {
 	base, max time.Duration
 	logf      func(format string, args ...any)
 	jitter    func(d time.Duration) time.Duration
+	now       func() time.Time
 
 	mu          sync.Mutex
 	rejected    bool
+	since       time.Time // the rejection's start
+	said        time.Time // when it was last logged
 	step        int
 	unreachable bool
 	failures    int
@@ -132,7 +138,7 @@ func NewAuthGate(cfg *AuthGateConfig) *AuthGate {
 	if cfg == nil {
 		cfg = &AuthGateConfig{}
 	}
-	g := &AuthGate{base: cfg.BackoffBase, max: cfg.BackoffMax}
+	g := &AuthGate{base: cfg.BackoffBase, max: cfg.BackoffMax, now: time.Now}
 	if g.base <= 0 {
 		g.base = DefaultAuthBackoffBase
 	}
@@ -190,9 +196,14 @@ func (g *AuthGate) Observe(err error, keyHint string) time.Duration {
 		g.unreachable, g.failures = false, 0
 		g.step++
 		delay := g.delayFor(g.step)
-		if !g.rejected {
-			g.logf("%s. Not polling for jobs; checking again in %s, then less often, at least every %s. This is said once",
+		switch now := g.now(); {
+		case !g.rejected:
+			g.since, g.said = now, now
+			g.logf("%s. Not polling for jobs; checking again in %s, then less often, at least every %s. While it lasts this is said once a day",
 				AuthFailureAdvice(err, keyHint), delay.Round(time.Second), g.max)
+		case now.Sub(g.said) >= RefusalLogInterval:
+			g.said = now
+			g.logf("since %s: %s. Not polling for jobs", g.since.UTC().Format("2006-01-02 15:04 UTC"), AuthFailureAdvice(err, keyHint))
 		}
 		g.rejected = true
 		return delay
@@ -225,6 +236,8 @@ func (g *AuthGate) MarkRejected(err error, keyHint string) {
 		return
 	}
 	g.rejected = true
+	g.since = g.now()
+	g.said = g.since
 	g.logf("%s. Not polling for jobs until a heartbeat is accepted", AuthFailureAdvice(err, keyHint))
 }
 

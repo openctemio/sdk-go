@@ -89,7 +89,7 @@ func TestAuthGate_RejectedBacksOffAndRecovers(t *testing.T) {
 		t.Fatalf("want one log line for all rejections, got %d:\n%s", len(logged), buf.String())
 	}
 	first := logged[0]
-	for _, part := range []string{"HTTP 401", "rda_ab12…", "Settings → Sensors", "SENSOR_API_KEY", "checking again in 30s", "at least every 10m0s"} {
+	for _, part := range []string{"HTTP 401", "rda_ab12…", "Settings → Sensors", "SENSOR_API_KEY", "checking again in 30s", "at least every 10m0s", "once a day"} {
 		if !strings.Contains(first, part) {
 			t.Errorf("log line lacks %q: %s", part, first)
 		}
@@ -107,6 +107,32 @@ func TestAuthGate_RejectedBacksOffAndRecovers(t *testing.T) {
 	// The backoff starts over after a recovery.
 	if got := g.Observe(&statusErr{403}, "k"); got != 30*time.Second {
 		t.Errorf("backoff after recovery %v, want 30s", got)
+	}
+}
+
+// A rejection that lasts is logged again once a day, with its start.
+func TestAuthGate_ALongRejectionIsLoggedDaily(t *testing.T) {
+	g, buf := newTestGate(t)
+	now := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	for range 3*24*6 + 1 { // three days, a check every ten minutes
+		g.Observe(&statusErr{401}, "k")
+		now = now.Add(10 * time.Minute)
+	}
+	logged := lines(buf.String())
+	if len(logged) != 4 {
+		t.Fatalf("want the start and three daily lines, got %d:\n%s", len(logged), buf.String())
+	}
+	for _, l := range logged[1:] {
+		if !strings.Contains(l, "since 2026-12-24 14:00 UTC") || !strings.Contains(l, "HTTP 401") {
+			t.Errorf("daily line: %s", l)
+		}
+	}
+	// A new rejection has a start of its own.
+	g.Observe(nil, "k")
+	g.Observe(&statusErr{401}, "k")
+	if n := len(lines(buf.String())); n != 6 {
+		t.Fatalf("want the end and a new start, got %d lines:\n%s", n, buf.String())
 	}
 }
 
