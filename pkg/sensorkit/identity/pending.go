@@ -11,9 +11,9 @@ import (
 
 // Pending is the pairing request in flight, kept in pairing.json so a
 // restart (a Ctrl-C, a crash, a container restart) resumes it instead of
-// starting a request the platform would have to supersede. It holds nothing
-// secret: the platform's public key, the short authentication string and
-// the code the console shows are all displayed to the operator anyway.
+// starting a request the platform would have to supersede. It holds no key
+// and no token: the platform's public key, the short authentication string
+// and the code the console shows are all displayed to the operator anyway.
 type Pending struct {
 	PairingID string    `json:"pairing_id"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -36,10 +36,15 @@ type Pending struct {
 	// made it, so it is never resumed against another one.
 	PlatformURL string `json:"platform_url"`
 	PlatformKey string `json:"platform_key"`
-	// SensorNonce is the nonce this sensor revealed (base64url; public once
-	// revealed): the platform's signed grant must name it.
+	// SensorNonce is the nonce this sensor reveals (base64url; public once
+	// revealed): the platform's signed grant must name it. It is saved only
+	// after the platform's signed answer to the start was checked.
 	SensorNonce string `json:"sensor_nonce,omitempty"`
-	PollSeconds int    `json:"poll_seconds,omitempty"`
+	// RevealUnanswered: the platform has not answered the reveal yet, so
+	// resuming repeats it. Absent in a file of an older SDK, which saved
+	// the request only after that answer.
+	RevealUnanswered bool `json:"reveal_unanswered,omitempty"`
+	PollSeconds      int  `json:"poll_seconds,omitempty"`
 	// SpentCodePrefix: a code (first 4 characters) whose request ended
 	// before this one; it is not sent again.
 	SpentCodePrefix string `json:"spent_code_prefix,omitempty"`

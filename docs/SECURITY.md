@@ -1493,6 +1493,12 @@ unsigned identity. Platforms add the member, so sensors from before it pair
 as before. `conformance.RunPairingGrantSuite` checks another
 implementation's verifier against the same cases.
 
+The request is saved in `pairing.json` before the sensor reveals its nonce,
+and only after the platform's signature over the start answer was checked.
+The platform's nonce is fixed by then, so whoever reads the file cannot
+steer the fingerprint, and the grant checks above still apply to a request
+that is resumed. The file never holds the enrollment token.
+
 **Capability check before pairing (research/468 D9).** Before a new pairing
 request starts, the sensor asks `GET /api/v2/sensor/hello` once. A platform
 that answers with its features and does not list `pairing_answer_signed`

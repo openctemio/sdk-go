@@ -10,11 +10,13 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/openctemio/sdk-go/pkg/httpsec"
@@ -223,6 +225,9 @@ type PairOptions struct {
 	spentPrefix string
 	// capsChecked: the platform's pairing capabilities were read once.
 	capsChecked bool
+	// startLost is when the first start with the enrollment token was sent
+	// whose answer was lost (zero: none since the last answered start).
+	startLost time.Time
 }
 
 // DefaultHostFacts describes this host.
@@ -241,15 +246,7 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 	if o.Store == nil || o.BaseURL == "" {
 		return nil, errors.New("pairing: BaseURL and Store are required")
 	}
-	if o.Out == nil {
-		o.Out = os.Stderr
-	}
-	if o.sleep == nil {
-		o.sleep = sleepCtx
-	}
-	if o.rnd == nil {
-		o.rnd = rand.Int64N //nolint:gosec // retry jitter, not a secret
-	}
+	o.setDefaults()
 	if o.EnrollmentToken != "" && (o.Code != "" || o.RepairSensorID != "") {
 		return nil, errors.New("pairing: an instance enrollment token cannot be combined with a pairing code or a re-pair")
 	}
@@ -298,6 +295,7 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 	backoff := pairBackoffMin
 	rotated := false
 	lastWait := ""
+	lastLost := ""
 	tokenOnce := o.EnrollmentToken != "" && !o.OrganizationEnrollment
 	if o.HoldOnStop {
 		if err := waitHold(ctx, &o); err != nil {
@@ -362,6 +360,13 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 		var d time.Duration
 		switch classifyPairError(err, tokenOnce) {
 		case pairRetry:
+			var lost *lostStepError
+			if errors.As(err, &lost) && time.Now().Before(lost.until) {
+				if msg := lost.line(); msg != lastLost {
+					lastLost = msg
+					_, _ = fmt.Fprintln(o.Out, msg)
+				}
+			}
 			if ra := retryAfterOf(err); ra > 0 {
 				d = afterJitter(ra, o.rnd)
 			} else {
@@ -382,6 +387,18 @@ func Pair(ctx context.Context, o PairOptions) (*Identity, error) {
 		if err := o.sleep(ctx, d); err != nil {
 			return nil, err
 		}
+	}
+}
+
+func (o *PairOptions) setDefaults() {
+	if o.Out == nil {
+		o.Out = os.Stderr
+	}
+	if o.sleep == nil {
+		o.sleep = sleepCtx
+	}
+	if o.rnd == nil {
+		o.rnd = rand.Int64N //nolint:gosec // retry jitter, not a secret
 	}
 }
 
@@ -429,11 +446,10 @@ const (
 )
 
 // classifyPairError sorts a pairing failure. Retry: network errors, HTTP
-// 408, 425, 429, 500, 502, 503, 504, a clock skew, and a key another
-// request still holds (pairing-key-busy). Every other HTTP answer waits. With
-// a single-use instance enrollment token only failures from before the
-// platform could spend it retry (a 500 or a generic 401 may come after), and
-// nothing waits: the token is spent.
+// 408, 425, 429, 500, 502, 503, 504, an answer that broke off, a clock skew,
+// and a key another request still holds (pairing-key-busy). Every other HTTP
+// answer waits. With a single-use instance enrollment token nothing waits:
+// any other answer is final for the token.
 func classifyPairError(err error, token bool) pairClass {
 	var ce *ClockSkewError
 	if errors.As(err, &ce) {
@@ -458,24 +474,52 @@ func classifyPairError(err error, token bool) pairClass {
 		}
 		switch he.status {
 		case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests, http.StatusServiceUnavailable,
-			http.StatusBadGateway, http.StatusGatewayTimeout:
+			http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusInternalServerError:
 			return pairRetry
-		case http.StatusInternalServerError:
-			if !token {
-				return pairRetry
-			}
-			return pairStop
 		}
 		if token {
 			return pairStop
 		}
 		return pairWait
 	}
+	if errors.Is(err, context.Canceled) {
+		return pairStop
+	}
 	var ue *url.Error
-	if errors.As(err, &ue) && !errors.Is(err, context.Canceled) {
+	var lost *answerLostError
+	if errors.As(err, &ue) || errors.As(err, &lost) {
 		return pairRetry
 	}
 	return pairStop
+}
+
+// answerLostError: the request was sent but no usable answer came back (a
+// timeout, a closed connection, a 5xx), so the platform may have acted on it.
+type answerLostError struct {
+	cause error
+	sent  time.Time
+}
+
+func (e *answerLostError) Error() string { return e.cause.Error() }
+func (e *answerLostError) Unwrap() error { return e.cause }
+
+// lostStepError is a pairing step (start or reveal) whose answer was lost and
+// that can be repeated until the request ends.
+type lostStepError struct {
+	cause error
+	until time.Time
+	token bool
+}
+
+func (e *lostStepError) Error() string { return e.cause.Error() }
+func (e *lostStepError) Unwrap() error { return e.cause }
+
+func (e *lostStepError) line() string {
+	how := ""
+	if e.token {
+		how = " with the same token"
+	}
+	return fmt.Sprintf("The platform's answer was lost. Trying again%s until %s UTC.", how, e.until.UTC().Format("15:04"))
 }
 
 // errGone: a request resumed from pairing.json no longer exists on the
@@ -521,8 +565,18 @@ func pairOnce(ctx context.Context, pc *pairClient, signer *sensorsig.Signer, o *
 				return nil, &startRefusal{ErrPlatformTooOldForJoin, he}
 			}
 		}
-		return nil, fmt.Errorf("pairing: start: %w", err)
+		err = fmt.Errorf("pairing: start: %w", err)
+		var lost *answerLostError
+		if o.EnrollmentToken != "" && errors.As(err, &lost) {
+			// The platform counts the request's time from its first start.
+			if o.startLost.IsZero() {
+				o.startLost = lost.sent
+			}
+			return nil, &lostStepError{cause: err, until: o.startLost.Add(pairing.TTL), token: true}
+		}
+		return nil, err
 	}
+	o.startLost = time.Time{}
 	platformPub, platformNonce, err := pairing.VerifyStart(&start, signer.PublicKey(), commitment, o.PlatformKeyPin, sensorsig.Thumbprint)
 	if errors.Is(err, pairing.ErrPlatformKeyPin) {
 		return nil, fmt.Errorf("this is not the platform the install command was made for, or something answers in its place; nothing was saved (%w)", err)
@@ -533,17 +587,24 @@ func pairOnce(ctx context.Context, pc *pairClient, signer *sensorsig.Signer, o *
 	if !validID(start.PairingID) {
 		return nil, errors.New("pairing: the platform answered an invalid pairing id")
 	}
-	path := strings.ReplaceAll(pairing.StatusPath, "{pairing_id}", start.PairingID)
-	if err := pc.do(ctx, *o, http.MethodPut, path+"/nonce", pairing.RevealRequest{SensorNonce: pairing.Encode(nonce)}, http.StatusNoContent, nil); err != nil {
-		return nil, fmt.Errorf("pairing: reveal: %w", err)
-	}
 	sas := pairing.ComputeSAS(signer.PublicKey(), platformPub, nonce, platformNonce)
 	p := &Pending{PairingID: start.PairingID, ExpiresAt: start.ExpiresAt, SAS: sas.String(), KeyID: signer.KeyID(),
 		CodeUsed: o.Code != "", CodePrefix: codePrefix(o.Code), Repair: o.RepairSensorID != "", UserCode: start.UserCode, Link: safeLink(start.VerificationURIComplete),
 		PlatformURL: o.BaseURL, PlatformKey: pairing.Encode(platformPub), SensorNonce: pairing.Encode(nonce), PollSeconds: start.PollSeconds,
-		SpentCodePrefix: o.spentPrefix, Organization: req.Organization}
+		SpentCodePrefix: o.spentPrefix, Organization: req.Organization, RevealUnanswered: true}
+	// Saved before the nonce is sent: with the nonce the platform may create
+	// the sensor, and if its answer is lost only this request can still end
+	// in the identity. The platform's own nonce is signed and checked by
+	// now, so the saved one no longer helps anybody choose a fingerprint.
 	if err := o.Store.SavePending(p); err != nil {
 		_, _ = fmt.Fprintf(o.Out, "WARNING: the pairing request could not be saved, so a restart cannot resume it: %v\n", err)
+	}
+	if err := reveal(ctx, pc, o, p); err != nil {
+		var he *httpError
+		if errors.As(err, &he) && refused(he.status) {
+			o.Store.ClearPending()
+		}
+		return nil, err
 	}
 	printInstructions(*o, start.ExpiresAt, start.UserCode, safeLink(start.VerificationURIComplete), sas.String(), signer.KeyID())
 	id, err := waitAndConfirm(ctx, pc, signer, o, p, platformPub, false)
@@ -552,6 +613,28 @@ func pairOnce(ctx context.Context, pc *pairClient, signer *sensorsig.Signer, o *
 	}
 	return id, err
 }
+
+// reveal sends the nonce the start committed to and records that the platform
+// answered. The platform accepts the same nonce again, so a lost answer is
+// repeated.
+func reveal(ctx context.Context, pc *pairClient, o *PairOptions, p *Pending) error {
+	path := strings.ReplaceAll(pairing.RevealPath, "{pairing_id}", p.PairingID)
+	if err := pc.do(ctx, *o, http.MethodPut, path, pairing.RevealRequest{SensorNonce: p.SensorNonce}, http.StatusNoContent, nil); err != nil {
+		err = fmt.Errorf("pairing: reveal: %w", err)
+		var lost *answerLostError
+		if errors.As(err, &lost) {
+			return &lostStepError{cause: err, until: p.ExpiresAt, token: o.EnrollmentToken != ""}
+		}
+		return err
+	}
+	p.RevealUnanswered = false
+	// Not saved: the next run repeats the reveal once more, which is harmless.
+	_ = o.Store.SavePending(p)
+	return nil
+}
+
+// refused reports a 4xx answer that repeating the request cannot change.
+func refused(status int) bool { return status >= 400 && status < 500 && !retryableStatus(status) }
 
 // resumePending continues the request saved in pairing.json when it belongs
 // to this key, platform and purpose; done reports that pairOnce is finished
@@ -591,9 +674,25 @@ func resumePending(ctx context.Context, pc *pairClient, signer *sensorsig.Signer
 		}
 		return nil, nil, false
 	}
-	_, _ = fmt.Fprintln(o.Out, "Resuming the pairing request this sensor started earlier.")
-	printInstructions(*o, p.ExpiresAt, p.UserCode, safeLink(p.Link), p.SAS, signer.KeyID())
-	id, err = waitAndConfirm(ctx, pc, signer, o, p, platformPub, true)
+	if p.RevealUnanswered {
+		err = reveal(ctx, pc, o, p)
+		var he *httpError
+		if errors.As(err, &he) && refused(he.status) {
+			// Not found: the request is no longer waiting for the nonce,
+			// approved or over; its status says which. Anything else: gone.
+			if err = errGone; he.status == http.StatusNotFound {
+				err = nil
+			}
+		}
+		if err != nil && !errors.Is(err, errGone) {
+			return nil, err, true
+		}
+	}
+	if err == nil {
+		_, _ = fmt.Fprintln(o.Out, "Resuming the pairing request this sensor started earlier.")
+		printInstructions(*o, p.ExpiresAt, p.UserCode, safeLink(p.Link), p.SAS, signer.KeyID())
+		id, err = waitAndConfirm(ctx, pc, signer, o, p, platformPub, true)
+	}
 	if errors.Is(err, errGone) {
 		o.Store.ClearPending()
 		if p.CodeUsed && o.Code != "" && p.CodePrefix == codePrefix(o.Code) {
@@ -628,7 +727,7 @@ func waitAndConfirm(ctx context.Context, pc *pairClient, signer *sensorsig.Signe
 		switch {
 		case errors.As(err, &he) && he.status == http.StatusNotFound:
 			return ended(ErrExpired) // purged or expired
-		case errors.As(err, &he) && resumed && he.status >= 400 && he.status < 500 && !retryableStatus(he.status):
+		case errors.As(err, &he) && resumed && refused(he.status):
 			return nil, errGone
 		case err != nil:
 			return nil, fmt.Errorf("pairing: status: %w", err)
@@ -1039,12 +1138,26 @@ func (c *pairClient) do(ctx context.Context, o PairOptions, method, path string,
 		} else {
 			req.Header.Set("User-Agent", useragent.String())
 		}
+		// sent: the request left this host, so without an answer the
+		// platform may still have acted on it.
+		var sent atomic.Bool
+		sentAt := time.Now()
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }}))
+		lost := func(err error) error {
+			if ctx.Err() != nil || !sent.Load() {
+				return err
+			}
+			return &answerLostError{cause: err, sent: sentAt}
+		}
 		resp, err := c.hc.Do(req)
 		if err != nil {
-			return err
+			return lost(err)
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
+		if err != nil && resp.StatusCode == want {
+			return lost(fmt.Errorf("read answer: %w", err))
+		}
 		if resp.StatusCode == http.StatusTooManyRequests && attempt < 5 {
 			d := max(retryAfterSeconds(resp.Header), time.Second)
 			d = afterJitter(d, o.rnd)
@@ -1060,8 +1173,12 @@ func (c *pairClient) do(ctx context.Context, o PairOptions, method, path string,
 			}
 		}
 		if resp.StatusCode != want {
-			return &httpError{status: resp.StatusCode, body: strings.TrimSpace(string(data[:min(len(data), 300)])),
+			he := &httpError{status: resp.StatusCode, body: strings.TrimSpace(string(data[:min(len(data), 300)])),
 				problem: protov2.ParseProblem(data), retryAfter: retryAfterSeconds(resp.Header)}
+			if resp.StatusCode >= 500 {
+				return lost(he)
+			}
+			return he
 		}
 		if out != nil {
 			if err := json.Unmarshal(data, out); err != nil {
