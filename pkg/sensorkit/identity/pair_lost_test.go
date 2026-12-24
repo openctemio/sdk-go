@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 // a sensor was created, which the reveal does.
 type losing struct {
 	f *fakePlatform
+	// mu: the sensor gave up on a request that is still served here.
+	mu sync.Mutex
 	// what happens to the n-th answer (0 is the first) of a step; a step
 	// that is not listed is answered.
 	start, reveal, complete []string
@@ -38,7 +41,16 @@ type losing struct {
 }
 
 func (l *losing) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	how := ""
+	how, rec := l.act(r)
+	l.answer(w, how, rec)
+}
+
+// act does what the platform does with the request and says what becomes of
+// its answer.
+func (l *losing) act(r *http.Request) (how string, rec *httptest.ResponseRecorder) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec = httptest.NewRecorder()
 	take := func(list []string, n *int) {
 		if *n < len(list) {
 			how = list[*n]
@@ -55,8 +67,8 @@ func (l *losing) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &req)
 		if before = how == "429" || how == "refused"; !before && req.EnrollmentToken != "" {
 			if l.created > 0 || (l.key != "" && l.key != req.PublicKey) {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-				return
+				http.Error(rec, "unauthenticated", http.StatusUnauthorized)
+				return "", rec
 			}
 			l.key = req.PublicKey
 		}
@@ -69,10 +81,13 @@ func (l *losing) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/complete"):
 		take(l.complete, &l.completes)
 	}
-	rec := httptest.NewRecorder()
 	if !before {
 		l.f.ServeHTTP(rec, r)
 	}
+	return how, rec
+}
+
+func (l *losing) answer(w http.ResponseWriter, how string, rec *httptest.ResponseRecorder) {
 	switch how {
 	case "":
 		maps.Copy(w.Header(), rec.Header())
