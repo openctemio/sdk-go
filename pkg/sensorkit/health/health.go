@@ -2,6 +2,8 @@
 // file, and reads it back for `openctemio-sensor health` and a container's
 // health check. The file informs; nothing the sensor does depends on it. It
 // holds no address, no name and no key, and nothing is sent anywhere.
+//
+// Stability: Experimental (docs/STABILITY.md).
 package health
 
 import (
