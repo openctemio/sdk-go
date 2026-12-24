@@ -19,6 +19,7 @@ import (
 
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/httpsec"
+	"github.com/openctemio/sdk-go/pkg/sensorkit/health"
 	"github.com/openctemio/sdk-go/pkg/sensorkit/identity"
 	"github.com/openctemio/sdk-go/pkg/sensorproto/pairing"
 	"github.com/openctemio/sdk-go/pkg/sensorsig"
