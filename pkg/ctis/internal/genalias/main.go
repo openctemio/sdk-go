@@ -207,7 +207,8 @@ func qualifiers(af *ast.File, ft *ast.FuncType, into map[string]string) error {
 			err = fmt.Errorf("signature qualifier %s has no import", x.Name)
 			return false
 		}
-		if path != filepath.Base(path) || strings.Contains(path, ".") {
+		// Only the standard library has no dot in the first path element.
+		if first, _, _ := strings.Cut(path, "/"); strings.Contains(first, ".") {
 			err = fmt.Errorf("signature uses non-stdlib package %s: extend genalias", path)
 			return false
 		}
