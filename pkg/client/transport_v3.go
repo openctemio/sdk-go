@@ -58,6 +58,8 @@ type v3State struct {
 	ctl     sensorv3connect.SensorServiceClient
 	binding Binding
 	reason  string
+	// path is the platform's v3 path (HTTPS binding only).
+	path    string
 	since   time.Time
 	blocked error
 	// said is when the block was last logged.

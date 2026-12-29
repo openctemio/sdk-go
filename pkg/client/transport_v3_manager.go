@@ -188,6 +188,9 @@ type v3Manager struct {
 	// httpsPinned: the HTTPS requests enforce a platform TLS pin.
 	httpsPinned bool
 	failures    int
+	// rebuild: repeated failures asked for a negotiation; the binding gets
+	// new clients even if the answer is the same.
+	rebuild bool
 	// sel is the remembered outcome of the last gRPC attempt (CertDir).
 	sel       selection
 	selLoaded bool
@@ -284,8 +287,8 @@ func (m *v3Manager) logf(format string, args ...any) {
 
 // set installs a binding and restarts the control stream. ctl is the
 // binding's control client (its own connection; nil: the control traffic
-// shares svc).
-func (m *v3Manager) set(svc, ctl sensorv3connect.SensorServiceClient, b Binding, reason string) {
+// shares svc). path is the v3 path of the HTTPS binding ("" otherwise).
+func (m *v3Manager) set(svc, ctl sensorv3connect.SensorServiceClient, b Binding, reason, path string) {
 	old := m.state.Load()
 	if old != nil && old.blocked == nil && old.binding == b && old.reason == reason && old.svc == svc {
 		return
@@ -294,9 +297,10 @@ func (m *v3Manager) set(svc, ctl sensorv3connect.SensorServiceClient, b Binding,
 	if old != nil && old.binding == b {
 		since = old.since
 	}
-	m.state.Store(&v3State{svc: svc, ctl: ctl, binding: b, reason: reason, since: since})
 	m.mu.Lock()
+	m.state.Store(&v3State{svc: svc, ctl: ctl, binding: b, reason: reason, path: path, since: since})
 	m.failures = 0
+	m.rebuild = false
 	close(m.streamGen)
 	m.streamGen = make(chan struct{})
 	m.mu.Unlock()
@@ -305,6 +309,25 @@ func (m *v3Manager) set(svc, ctl sensorv3connect.SensorServiceClient, b Binding,
 	} else {
 		m.logf("transport: %s", b)
 	}
+}
+
+// confirm puts old back when a negotiation ended where old already was on
+// the HTTPS binding (same reason, same path): same clients, same since, and
+// the control stream stays open. Not after repeated failures on the binding,
+// whose connection may be broken. It reports whether it did.
+func (m *v3Manager) confirm(old *v3State, reason, path string) bool {
+	if old == nil || old.blocked != nil || old.svc == nil || old.binding != BindingHTTPS ||
+		old.reason != reason || old.path != path {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rebuild {
+		return false
+	}
+	m.failures = 0
+	m.state.Store(old)
+	return true
 }
 
 // block stops all traffic (a hard transport error): see v3State.blocked.
@@ -342,6 +365,7 @@ func (m *v3Manager) failed(b Binding, _ error) {
 	trip := m.failures >= m.opts.FailureThreshold
 	if trip {
 		m.failures = 0
+		m.rebuild = true
 	}
 	m.mu.Unlock()
 	if trip {
@@ -356,15 +380,15 @@ func (m *v3Manager) failed(b Binding, _ error) {
 func (m *v3Manager) negotiate(ctx context.Context) error {
 	mode := m.opts.Mode
 	if m.opts.Shared {
-		m.set(nil, nil, BindingV2, ReasonSharedSensor)
+		m.set(nil, nil, BindingV2, ReasonSharedSensor, "")
 		return nil
 	}
 	if mode == TransportV2 {
-		m.set(nil, nil, BindingV2, ReasonForcedByConfig)
+		m.set(nil, nil, BindingV2, ReasonForcedByConfig, "")
 		return nil
 	}
 	if m.signer == nil {
-		m.set(nil, nil, BindingV2, ReasonNotKeyBound)
+		m.set(nil, nil, BindingV2, ReasonNotKeyBound, "")
 		return nil
 	}
 	// The v2 hello says whether and where v3 is served. It runs on v2;
@@ -390,14 +414,14 @@ func (m *v3Manager) negotiate(ctx context.Context) error {
 		if mode == TransportGRPC {
 			return m.grpcRequired(ReasonPlatformUnreachable)
 		}
-		m.set(nil, nil, BindingV2, ReasonPlatformUnreachable)
+		m.set(nil, nil, BindingV2, ReasonPlatformUnreachable, "")
 		return nil
 	}
 	if hello.TransportV3 == nil || hello.TransportV3.HTTPSPath == "" {
 		if mode == TransportGRPC {
 			return m.grpcRequired(ReasonPlatformWithoutV3)
 		}
-		m.set(nil, nil, BindingV2, ReasonPlatformWithoutV3)
+		m.set(nil, nil, BindingV2, ReasonPlatformWithoutV3, "")
 		return nil
 	}
 	https := m.httpsClient(hello.TransportV3.HTTPSPath)
@@ -426,7 +450,7 @@ func (m *v3Manager) negotiate(ctx context.Context) error {
 			m.remember(BindingGRPC, "", time.Now())
 			// Heartbeats and command polls get a connection of their own,
 			// so a large result upload never holds them up.
-			m.set(svc, m.grpcClient(grpcEndpoint(hello.TransportV3)), BindingGRPC, "")
+			m.set(svc, m.grpcClient(grpcEndpoint(hello.TransportV3)), BindingGRPC, "", "")
 			return nil
 		}
 		if mode == TransportGRPC {
@@ -441,7 +465,9 @@ func (m *v3Manager) negotiate(ctx context.Context) error {
 	cancel()
 	switch {
 	case err == nil:
-		m.set(https, m.httpsControlClient(hello.TransportV3.HTTPSPath), BindingHTTPS, reason)
+		if path := hello.TransportV3.HTTPSPath; !m.confirm(old, reason, path) {
+			m.set(https, m.httpsControlClient(path), BindingHTTPS, reason, path)
+		}
 		return nil
 	case identityError(err):
 		err = fmt.Errorf("%w: %v", ErrIdentityRefused, err)
@@ -450,7 +476,7 @@ func (m *v3Manager) negotiate(ctx context.Context) error {
 	case connect.CodeOf(err) == connect.CodeUnavailable && m.keep(old, mode, err):
 		return nil
 	}
-	m.set(nil, nil, BindingV2, ReasonHTTPSUnavailable)
+	m.set(nil, nil, BindingV2, ReasonHTTPSUnavailable, "")
 	return nil
 }
 
