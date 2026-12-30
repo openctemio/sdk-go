@@ -109,8 +109,20 @@ func (c *Cache) localFiles() map[string]string {
 
 var errNoDelta = errors.New("no delta")
 
+// maxDeltaFiles is the most files a delta install fetches: each is a request
+// of its own, and the platform bounds a sensor's requests. One request for
+// the whole pack is cheaper and faster beyond it.
+const maxDeltaFiles = 200
+
+// worthDelta reports whether fetching the missing files one by one is better
+// than the whole pack: few requests, and at most half of the bytes.
+func worthDelta(missing int, missingBytes, size int64) bool {
+	return missing <= maxDeltaFiles && missingBytes <= size/2
+}
+
 // installDelta builds the pack from held files and fetched ones. It returns
-// errNoDelta when nothing is held to reuse (a full download is cheaper).
+// errNoDelta when nothing is held to reuse or too much is missing (a full
+// download is cheaper).
 func (c *Cache) installDelta(ctx context.Context, f IndexFetcher, digest string, size int64) ([]file, error) {
 	local := c.localFiles()
 	if len(local) == 0 {
@@ -126,7 +138,8 @@ func (c *Cache) installDelta(ctx context.Context, f IndexFetcher, digest string,
 	}
 	var total int64
 	files := make([]file, 0, len(idx))
-	var reused, fetched int64
+	var reused, fetched, missingBytes int64
+	missing := map[string][]byte{} // sha256 -> data, once fetched
 	for _, e := range idx {
 		p, err := cleanPath(e.Path, lim)
 		if err != nil || !sha256HexRE.MatchString(e.SHA256) || e.Size < 0 || e.Size > lim.MaxFileSize {
@@ -135,7 +148,18 @@ func (c *Cache) installDelta(ctx context.Context, f IndexFetcher, digest string,
 		if total += e.Size; total > lim.MaxTotal {
 			return nil, fmt.Errorf("%w: the files add up to more than %d bytes", ErrTooLarge, lim.MaxTotal)
 		}
-		var data []byte
+		_, held := local[e.SHA256]
+		if _, seen := missing[e.SHA256]; !held && !seen {
+			missing[e.SHA256] = nil
+			missingBytes += e.Size
+		}
+		files = append(files, file{path: p})
+	}
+	if !worthDelta(len(missing), missingBytes, size) {
+		return nil, errNoDelta
+	}
+	for i, e := range idx {
+		data := missing[e.SHA256] // a file the pack has twice is fetched once
 		if lp, ok := local[e.SHA256]; ok {
 			if b, err := os.ReadFile(lp); err == nil && sha256Hex(b) == e.SHA256 { //nolint:gosec // a held pack's file
 				data = b
@@ -156,8 +180,9 @@ func (c *Cache) installDelta(ctx context.Context, f IndexFetcher, digest string,
 				return nil, fmt.Errorf("%w: %s does not match the index", ErrVerify, e.Path)
 			}
 			fetched += int64(len(data))
+			missing[e.SHA256] = data
 		}
-		files = append(files, file{p, data})
+		files[i].data = data
 	}
 	canonical, err := canonicalTar(files)
 	if err != nil {
