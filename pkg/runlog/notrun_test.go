@@ -62,3 +62,22 @@ func TestRecorder_ChecksNotRunThatWereCutAreCounted(t *testing.T) {
 		}
 	}
 }
+
+// A check without hosts could not be sent: it is one entry whatever the
+// number of hosts, and hosts named for it add nothing.
+func TestRecorder_ACheckThatCouldNotBeSentHasNoHosts(t *testing.T) {
+	r := NewRecorder()
+	r.AddChecksNotRun([]NotRun{{Check: "ftp", Hosts: []string{"a", "b"}}, {Check: "web", Hosts: []string{"a"}}}, 0)
+	r.AddChecksNotRun([]NotRun{{Check: "ftp"}, {Check: "ftp"}, {Check: "ftp", Hosts: []string{"c"}}, {Check: "redis"}}, 0)
+	want := `"checks_not_run":[{"check":"ftp"},{"check":"redis"},{"check":"web","hosts":["a"]}],"checks_not_run_total":3`
+	if w := wire(t, r); !strings.Contains(w, want) {
+		t.Errorf("got %s\nwant %s", w, want)
+	}
+	r = NewRecorder()
+	for i := range MaxNotRun + 5 {
+		r.AddChecksNotRun([]NotRun{{Check: fmt.Sprintf("c-%d", i)}}, 0)
+	}
+	if s := r.Summary(); len(s.ChecksNotRun) != MaxNotRun || s.ChecksNotRunTotal != MaxNotRun+5 {
+		t.Errorf("%d kept, total %d", len(s.ChecksNotRun), s.ChecksNotRunTotal)
+	}
+}
