@@ -153,12 +153,13 @@ type Limits struct {
 	// and never exceeds it.
 	PerHostRate float64
 	// PerHostConns is how many connections to one host, and to one
-	// address, may be open at once (0: no bound besides MaxConns): the host
-	// budget's requests in flight (adapt.HostBudget.Inflight). A connection
-	// holds its slots for as long as it is open. A connection over the
+	// address, may carry requests at once (0: no bound besides MaxConns):
+	// the host budget's requests in flight (adapt.HostBudget.Inflight). A
+	// connection holds its slots for as long as it is open, but for a
+	// tunnel on which the tool has sent nothing (SilentConns). A connection over the
 	// bound closes the oldest idle connection of the host (or address)
 	// whose slots it needs and takes them (SlotIdle); when none is idle it
-	// waits for one to end, at most DialTimeout, and is then refused, and
+	// waits for one to end, at most DialTimeout and WaitMax, and is then refused, and
 	// the host is reported as a coverage gap (adapt.GapSlotsFull).
 	PerHostConns int
 	// SlotIdle is how long a kept-alive connection may be quiet after the
@@ -168,6 +169,22 @@ type Limits struct {
 	// tunnel whose answer the forwarder cannot be sure ended counts as idle
 	// only after UnsureSlotIdle.
 	SlotIdle time.Duration
+	// SilentConns is how many tunnels to one host, and to one address, on
+	// which the tool has sent nothing yet may be open besides the
+	// PerHostConns slots (0: DefaultSilentFactor times PerHostConns;
+	// negative: none). Such a tunnel carries no request: a tool that waits
+	// for a service's greeting holds it for as long as it waits, and a
+	// request would wait behind it. It gives its slot back after SlotIdle
+	// and takes one again before its first byte is passed on
+	// (connSlots.hush, connSlots.wake).
+	SilentConns int
+	// WaitMax bounds the whole time one connection waits for its slots and
+	// for the rate (0: DialTimeout for a slot, no bound for the rate). Set
+	// it below the tool's own request timeout: the tool's clock runs while
+	// the connection waits here, and a tool that times out on it counts a
+	// failure of a host that was never asked. Past it the connection is
+	// refused and the host is a coverage gap (adapt.GapSlotsFull).
+	WaitMax time.Duration
 	// MaxConns is how many connections may be open at once (0: 256).
 	MaxConns int
 	// DialTimeout bounds one upstream dial (0: 15s).
@@ -210,6 +227,12 @@ func (l Limits) withDefaults() Limits {
 		l.SlotIdle = DefaultSlotIdle
 	case l.SlotIdle < 0:
 		l.SlotIdle = 0
+	}
+	switch {
+	case l.SilentConns == 0:
+		l.SilentConns = DefaultSilentFactor * max(l.PerHostConns, 0)
+	case l.SilentConns < 0:
+		l.SilentConns = 0
 	}
 	if l.MaxRecords <= 0 {
 		l.MaxRecords = 10000
@@ -324,10 +347,21 @@ func (f *Forwarder) hostSlot(ctx context.Context, host string) (func(), *slotPoo
 			f.hostConns[host] = pool
 		}
 	}
+	f.hostMu.Unlock()
+	release, err := f.slotOf(ctx, pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	return release, pool, nil
+}
+
+// slotOf takes one slot of pool, waiting as hostSlot says.
+func (f *Forwarder) slotOf(ctx context.Context, pool *slotPool) (func(), error) {
+	f.hostMu.Lock()
 	select {
 	case pool.ch <- struct{}{}:
 		f.hostMu.Unlock()
-		return pool.release(), pool, nil
+		return pool.release(), nil
 	default:
 	}
 	pool.waiters++
@@ -349,9 +383,9 @@ func (f *Forwarder) hostSlot(ctx context.Context, host string) (func(), *slotPoo
 	for {
 		select {
 		case pool.ch <- struct{}{}:
-			return pool.release(), pool, nil
+			return pool.release(), nil
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		case <-t.C:
 		}
 		left := time.Until(last)
@@ -378,13 +412,13 @@ func (f *Forwarder) hostSlot(ctx context.Context, host string) (func(), *slotPoo
 		select {
 		case pool.ch <- struct{}{}:
 			f.hostMu.Unlock()
-			return pool.release(), pool, nil
+			return pool.release(), nil
 		default:
 		}
 		pool.waiters--
 		waiting = false
 		f.hostMu.Unlock()
-		return nil, nil, ErrHostBusy
+		return nil, ErrHostBusy
 	}
 }
 
@@ -597,6 +631,28 @@ func (f *Forwarder) allowRate(ctx context.Context, host string) error {
 	return f.hostRate.Acquire(ctx, host)
 }
 
+// boundWait is ctx ended with ErrHostBusy after Limits.WaitMax.
+func (f *Forwarder) boundWait(ctx context.Context) (context.Context, context.CancelFunc) {
+	if f.limits.WaitMax <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeoutCause(ctx, f.limits.WaitMax, ErrHostBusy)
+}
+
+// hostTurn waits for one of the host's slots, then for the task's and the
+// host's rate. On an error no slot is held.
+func (f *Forwarder) hostTurn(wait context.Context, key string) (func(), *slotPool, error) {
+	release, pool, err := f.hostSlot(wait, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := f.allowRate(wait, key); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return release, pool, nil
+}
+
 // dial checks, rate-limits and dials host:port; it records the attempt.
 func (f *Forwarder) dial(ctx context.Context, protocol, host string, port int) (net.Conn, *Record, error) {
 	return f.dialWait(ctx, ctx, protocol, host, port)
@@ -638,11 +694,10 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 	release := func() {}
 	var hostPool *slotPool
 	if !canary {
-		if release, hostPool, err = f.hostSlot(wait, key); err == nil {
-			if err = f.allowRate(wait, key); err != nil {
-				release()
-			}
-		}
+		var cancel context.CancelFunc
+		wait, cancel = f.boundWait(wait)
+		defer cancel()
+		release, hostPool, err = f.hostTurn(wait, key)
 	}
 	if err != nil {
 		return nil, nil, f.waitEnded(wait, rec, key, err)
@@ -799,11 +854,24 @@ func (f *Forwarder) waitEnded(wait context.Context, rec *Record, key string, err
 	if cause := context.Cause(wait); wait.Err() != nil && errors.Is(cause, errClientLeft) {
 		err = cause
 		rec.Reason = err.Error()
-	} else if errors.Is(err, ErrHostBusy) {
+	} else if errors.Is(err, ErrHostBusy) || f.waitedTooLong(wait, err) {
+		err = ErrHostBusy
+		rec.Reason = "rate: " + err.Error()
 		f.busyGap(key)
 	}
 	f.record(*rec)
 	return err
+}
+
+// waitedTooLong reports whether err ended a wait bounded by Limits.WaitMax
+// because of that bound: it passed, or the rate has no token before it
+// passes (rate.Limiter.Wait then fails at once). A host that is backed off
+// is not a wait.
+func (f *Forwarder) waitedTooLong(wait context.Context, err error) bool {
+	if f.limits.WaitMax <= 0 || errors.Is(err, adapt.ErrHostUnavailable) {
+		return false
+	}
+	return wait.Err() == nil || errors.Is(context.Cause(wait), ErrHostBusy)
 }
 
 func (f *Forwarder) record(r Record) {

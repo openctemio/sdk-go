@@ -34,14 +34,18 @@ import (
 // reached there (adapt.HostRate.ReportAddr). Breakers, cooldowns and
 // Retry-After holds are per host name.
 //
-// A slot counts an open connection: the connections open to a host, and
-// to an address, never exceed its slots. A connection the tool keeps open
-// between requests is idle while it is quiet after the host's answer
+// A connection that carries a request, or may carry one, holds a slot: the
+// requests in flight to a host, and to an address, never exceed its slots.
+// A tunnel on which the tool has sent nothing gives its slots back and
+// takes them again before its first byte leaves (connSlots.hush, wake);
+// such tunnels are bounded on their own (Limits.SilentConns), so the
+// connections open never exceed the two bounds together. A connection the
+// tool keeps open between requests is idle while it is quiet after the host's answer
 // (connSlots); a new connection that finds every slot taken closes the
 // oldest idle connection whose slot it needs and takes it, so the idle
 // connections of one name do not keep the other names of its address (or
 // the name's own next connection) waiting. A connection that finds no slot
-// within Limits.DialTimeout, every slot being held by a connection that is
+// within Limits.DialTimeout (or Limits.WaitMax), every slot being held by a connection that is
 // not idle, is refused, and its host is reported as a coverage gap
 // (adapt.GapSlotsFull): the request never left, and the result must not
 // read as "nothing found" for that host. The forwarder's own bound caused
@@ -154,7 +158,7 @@ const DefaultSlotIdle = time.Second
 // An unsure tunnel is never closed for another connection before it has
 // been quiet this long: a connection that waits for its slot keeps waiting,
 // past Limits.DialTimeout if need be (Forwarder.hostSlot), rather than cut
-// an answer that may still be arriving, and the connections open to the
+// an answer that may still be arriving, and the requests in flight to the
 // host still never exceed its slots. An unsure tunnel that is closed for
 // another connection after that time leaves a coverage gap of its host
 // (busyGap) when its request may still have been outstanding: on TLS, what
@@ -176,6 +180,13 @@ func (f *Forwarder) slotIdleFor(m *tunnelMeter) time.Duration {
 	return f.unsureIdle
 }
 
+// DefaultSilentFactor is Limits.SilentConns per connection slot when it is
+// 0: a scanner's worker opens a connection or two per check that waits for
+// a greeting, so twice the slots keeps every worker's out of the way of the
+// requests, and the connections open to a host stay within three times its
+// slots.
+const DefaultSilentFactor = 2
+
 // errSlotEvicted ends a connection the forwarder closed while it was idle,
 // to give its slots to a connection that waited for them.
 var errSlotEvicted = errors.New("egress: the idle connection was closed for another connection to the host")
@@ -195,6 +206,9 @@ type slotPool struct {
 	idle    []*connSlots
 	pending int
 	closing int
+	// silent counts the tunnels that hold no slot because the tool has sent
+	// nothing on them (Limits.SilentConns).
+	silent int
 }
 
 // release returns a func that frees one slot of the pool, once.
@@ -246,6 +260,109 @@ type connSlots struct {
 	// pending: an unsure tunnel quiet for Limits.SlotIdle that does not
 	// count as idle yet (slotPool.pending).
 	pending bool
+	// silent: the tunnel gave its slots back because the tool has sent
+	// nothing on it (hush).
+	silent bool
+}
+
+// hush gives the slots of a tunnel the tool has sent nothing on back, while
+// quiet (evaluated with the lock held) says so and its pools have room for
+// another silent tunnel (Limits.SilentConns). No request is in flight on
+// it, so it must not keep one waiting; it stays open for the greeting the
+// tool waits for. It reports whether the tunnel holds no slots now.
+func (s *connSlots) hush(quiet func() bool) bool {
+	if s == nil || (s.hostPool == nil && s.addrPool == nil) {
+		return false
+	}
+	limit := s.f.limits.SilentConns
+	s.f.hostMu.Lock()
+	if s.silent || s.parked || s.evicted || s.done || !quiet() ||
+		(s.hostPool != nil && s.hostPool.silent >= limit) || (s.addrPool != nil && s.addrPool.silent >= limit) {
+		silent := s.silent
+		s.f.hostMu.Unlock()
+		return silent
+	}
+	s.setPendingLocked(false)
+	s.setSilentLocked(true)
+	relHost, relAddr := s.relHost, s.relAddr
+	s.relHost, s.relAddr = func() {}, func() {}
+	s.f.hostMu.Unlock()
+	relAddr()
+	relHost()
+	return true
+}
+
+// setSilentLocked sets whether the connection is a silent tunnel and keeps
+// its pools' counts.
+func (s *connSlots) setSilentLocked(v bool) {
+	if s.silent == v {
+		return
+	}
+	s.silent = v
+	d := 1
+	if !v {
+		d = -1
+	}
+	if s.hostPool != nil {
+		s.hostPool.silent += d
+	}
+	if s.addrPool != nil {
+		s.addrPool.silent += d
+	}
+}
+
+// wake takes slots again for a silent tunnel whose tool now sends: the
+// bytes are passed on only with them, so the requests in flight stay
+// within the slots. It waits as a new connection does and fails with
+// ErrHostBusy. It is called by the one goroutine that reads the tool's
+// side.
+func (s *connSlots) wake(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	f := s.f
+	f.hostMu.Lock()
+	silent := s.silent
+	f.hostMu.Unlock()
+	if !silent {
+		return nil
+	}
+	ctx, cancel := f.boundWait(ctx)
+	defer cancel()
+	relHost, relAddr := func() {}, func() {}
+	var err error
+	if s.hostPool != nil {
+		if relHost, err = f.slotOf(ctx, s.hostPool); err != nil {
+			return wakeErr(ctx, err)
+		}
+	}
+	if s.addrPool != nil {
+		if relAddr, err = f.slotOf(ctx, s.addrPool); err != nil {
+			relHost()
+			return wakeErr(ctx, err)
+		}
+	}
+	f.hostMu.Lock()
+	if s.done {
+		// The tunnel ended while it waited.
+		f.hostMu.Unlock()
+		relAddr()
+		relHost()
+		return nil
+	}
+	s.setSilentLocked(false)
+	s.relHost, s.relAddr = relHost, relAddr
+	f.hostMu.Unlock()
+	return nil
+}
+
+// wakeErr is the error of a wait for a slot: the bound's own cause when it
+// ended the wait.
+func wakeErr(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
 }
 
 // attach records the tool's side of the connection, closed with it when it
@@ -320,7 +437,7 @@ func (s *connSlots) park(idle func() bool) {
 	}
 	f := s.f
 	f.hostMu.Lock()
-	if s.parked || s.evicted || s.done || (idle != nil && !idle()) {
+	if s.parked || s.silent || s.evicted || s.done || (idle != nil && !idle()) {
 		f.hostMu.Unlock()
 		return
 	}
@@ -401,11 +518,13 @@ func (s *connSlots) drop() {
 	}
 	s.done = true
 	s.setPendingLocked(false)
+	s.setSilentLocked(false)
 	s.unparkLocked()
 	evicted := s.evicted
+	relHost, relAddr := s.relHost, s.relAddr
 	s.f.hostMu.Unlock()
-	s.relAddr()
-	s.relHost()
+	relAddr()
+	relHost()
 	if evicted {
 		// The slots are free: the pools no longer count them as closing.
 		s.f.hostMu.Lock()
@@ -431,10 +550,15 @@ func slotsOf(c net.Conn) *connSlots {
 type tunnelActivity struct {
 	last     atomic.Int64 // unix nanoseconds
 	fromHost atomic.Bool
+	// sent: the tool has sent bytes on the tunnel.
+	sent atomic.Bool
 }
 
 func (a *tunnelActivity) touch(fromHost bool) {
 	a.fromHost.Store(fromHost)
+	if !fromHost {
+		a.sent.Store(true)
+	}
 	a.last.Store(time.Now().UnixNano())
 }
 
@@ -449,6 +573,7 @@ func (a *tunnelActivity) quiet(d time.Duration) bool {
 // and an unsure tunnel that has been quiet for Limits.SlotIdle pending
 // until then, checked every tick, until stop is closed.
 func (s *connSlots) watchIdle(a *tunnelActivity, tick time.Duration, idle func() time.Duration, stop <-chan struct{}) {
+	opened := time.Now()
 	t := time.NewTicker(max(tick, 10*time.Millisecond))
 	defer t.Stop()
 	short := s.f.limits.SlotIdle
@@ -457,6 +582,11 @@ func (s *connSlots) watchIdle(a *tunnelActivity, tick time.Duration, idle func()
 		case <-stop:
 			return
 		case <-t.C:
+			if !a.sent.Load() {
+				if s.hush(func() bool { return !a.sent.Load() && time.Since(opened) >= short }) {
+					continue
+				}
+			}
 			d := idle()
 			s.park(func() bool { return a.quiet(d) })
 			s.pend(func() bool { return d > short && a.quiet(short) })

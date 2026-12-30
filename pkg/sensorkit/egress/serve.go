@@ -124,6 +124,15 @@ func (f *Forwarder) dialFor(ctx context.Context, c net.Conn, br *bufio.Reader, p
 	return up, rec, err
 }
 
+// connectEstablished answers a CONNECT. RFC 9110 (9.3.6) gives a 2xx answer
+// to CONNECT no body and no Content-Length, and has clients ignore one. The
+// raw HTTP client nuclei uses for requests it must send byte for byte reads
+// it as an ordinary response instead: without a length it waited for the
+// connection to close, so it never sent its request, and the tunnel stayed
+// open and silent. A length of zero ends the answer for it and changes
+// nothing for a client that follows the RFC.
+const connectEstablished = "HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\n"
+
 func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader, lift func()) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
@@ -143,7 +152,7 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 			return
 		}
 		lift()
-		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		if _, err := io.WriteString(c, connectEstablished); err != nil {
 			_ = up.Close()
 			f.record(*rec)
 			return
@@ -362,6 +371,32 @@ func containsByte(b []byte, v byte) bool {
 	return false
 }
 
+// endWithHost closes the connection to the host once the host has closed its
+// side and the tool has sent nothing more for Limits.SlotIdle: the exchange
+// is over, and a tool that keeps its own side open for longer (a raw HTTP
+// client that leaves the connection to its garbage collector does) must not
+// keep the host's slots with it. done is closed when the tool's side ended.
+func (f *Forwarder) endWithHost(up net.Conn, act *tunnelActivity, done <-chan struct{}) {
+	idle := f.limits.SlotIdle
+	if idle <= 0 || slotsOf(up) == nil {
+		return
+	}
+	for {
+		left := idle - time.Since(time.Unix(0, act.last.Load()))
+		if left <= 0 {
+			_ = up.Close()
+			return
+		}
+		t := time.NewTimer(left)
+		select {
+		case <-done:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // pipe copies both ways until either side ends, then records the bytes.
 // br holds what the client sent after its request. What the client sends
 // goes through the tunnel's meter (tunnel.go): each further request it can
@@ -377,7 +412,7 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 	// may close it for its slots (hostbudget.go).
 	sl, act := slotsOf(up), &tunnelActivity{}
 	sl.attach(c)
-	act.touch(false)
+	act.last.Store(time.Now().UnixNano())
 	meter := newTunnelMeter(up, func(answered bool) error {
 		if answered {
 			// Bytes came back since the request before: the host is alive
@@ -399,11 +434,16 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 	var meterErr error
 	go func() {
 		defer close(done)
-		out, meterErr = io.Copy(meter, slotReader{r: br, act: act, resume: sl.resume})
+		out, meterErr = io.Copy(meter, slotReader{r: br, act: act, resume: func() error {
+			if err := sl.wake(ctx); err != nil {
+				return err
+			}
+			return sl.resume()
+		}})
 		if meterErr == nil {
 			meterErr = meter.Flush()
 		}
-		if errors.Is(meterErr, errTunnelLifetime) || errors.Is(meterErr, errSlotEvicted) || errors.Is(meterErr, adapt.ErrHostUnavailable) || errors.Is(meterErr, context.Canceled) || errors.Is(meterErr, context.DeadlineExceeded) {
+		if errors.Is(meterErr, errTunnelLifetime) || errors.Is(meterErr, errSlotEvicted) || errors.Is(meterErr, ErrHostBusy) || errors.Is(meterErr, adapt.ErrHostUnavailable) || errors.Is(meterErr, context.Canceled) || errors.Is(meterErr, context.DeadlineExceeded) {
 			// The tunnel carries no further request: both sides end, before
 			// a byte of that request reached the host.
 			_ = c.Close()
@@ -422,11 +462,16 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 		_ = c.Close()
 	} else {
 		closeWrite(c)
+		f.endWithHost(up, act, done)
 	}
 	<-done
 	_ = up.Close()
 	rec.BytesOut, rec.BytesIn = out, in
 	evicted := sl.wasEvicted()
+	if errors.Is(meterErr, ErrHostBusy) {
+		// The tunnel was silent and found no slot for its first request.
+		f.busyGap(pr.host)
+	}
 	if meterErr == nil && evicted {
 		// The forwarder closed the idle tunnel for another connection to
 		// the host: how it ended says nothing about the host.

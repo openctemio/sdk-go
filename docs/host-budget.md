@@ -107,16 +107,28 @@ The default: tools run in the sandbox and reach the network only through the tas
 
 | traffic | what the forwarder holds |
 |---|---|
-| a new connection to a host (any protocol) | one token of the host's rate and of its address's rate (`adapt.HostRate`: slow start at a quarter of the rate, a tenth more per clean window, halved on push-back), and one of the host's and of the address's connection slots (the budget's in-flight number) for as long as it is open; a connection over the slots closes an idle one and takes its slot, or waits for one and is refused after 15 seconds (below) |
+| a new connection to a host (any protocol) | one token of the host's rate and of its address's rate (`adapt.HostRate`: slow start at a quarter of the rate, a tenth more per clean window, halved on push-back), and one of the host's and of the address's connection slots (the budget's in-flight number) for as long as it is open (a tunnel on which the tool has sent nothing gives them back, below); a connection over the slots closes an idle one and takes its slot, or waits for one and is refused when the wait gets too long (below) |
 | plain HTTP, and HTTPS the forwarder terminates anyway (a web scope, path limits, an identification it adds) | every request waits for the rate; every answer is read (429, 503, `Retry-After`, block pages) |
 | HTTPS passed through (the ordinary case), HTTP/1.1 | the tunnel's first request is covered by the connection's token; **every further request on a kept-alive tunnel waits for the rate too** (below). Requests in flight are within the connection slots, since HTTP/1.1 carries one request at a time per connection |
 | HTTPS passed through, HTTP/2 | the rate is held for a client that writes each request in a TLS record of its own (Go's HTTP/2 client, which the scan tools are built on): every record of a client that offers HTTP/2 waits for the rate. **Not held:** the requests of a client that packs several into one record (bytes only), and the streams in flight (one connection carries many). There the tool's own flags are the enforcement (below) |
 | HTTPS passed through, HTTP/1.1 pipelining without an HTTP/2 offer | **not held as requests**: bytes and connections only |
 | a tunnel that is not TLS | counted like HTTP/1.1: client data after the host spoke is a request |
 
-**Connection slots** (`egress/hostbudget.go`). A slot counts an open connection: the connections open to
-a host, and to an address, never exceed the budget's in-flight number, and so neither do the requests in
-flight over HTTP/1.1.
+**Connection slots** (`egress/hostbudget.go`). A connection that carries a request, or may carry one, holds
+a slot: the requests in flight to a host, and to an address, over HTTP/1.1 never exceed the budget's
+in-flight number. Tunnels on which the tool has sent nothing yet are open besides them, at most twice that
+number (`Limits.SilentConns`), so **the connections open to a host never exceed three times its in-flight
+number**: 24 at Standard, 6 at Gentle.
+
+- a **silent tunnel**, one on which the tool has sent nothing for one second (`Limits.SlotIdle`), gives
+  its slots back: a tool that waits for a service's greeting (a check of a mail server or a database that
+  is tried on a web port too) holds it for as long as it waits, and requests would wait behind it. It
+  stays open, and before the tool's first byte on it is passed on it **takes slots again**, waiting for
+  them like a new connection. When none comes free in time the tunnel is closed, nothing of what the tool
+  sent reaches the host, and the host is a coverage gap `slots_full`. Past the bound for silent tunnels a
+  further one keeps its slots, so a host that never speaks holds its own slots and no more;
+- a tunnel whose **host has closed its side** ends one second after the last byte. A tool that leaves its
+  own side open for longer keeps no slot with it. Everything the host sent is still delivered;
 
 - a kept-alive connection keeps its slots while it is open, and is **idle** between requests. On a
   connection the forwarder reads this is exact (between an answer and the next request). On a tunnel it
@@ -133,8 +145,8 @@ flight over HTTP/1.1.
   TLS 1.3 server may send them after the client's Finished, which travels with that request). Such an
   **unsure** tunnel is not closed for another connection until it has been quiet for
   **30 seconds** (`egress.UnsureSlotIdle`); until then a connection that waits for its slot keeps waiting
-  (past the 15 seconds below, at most 30 seconds longer), and the connections open to the host still
-  never exceed its slots. Once a further request followed the host's bytes, the host has answered on the
+  (past the 15 seconds below, at most 30 seconds longer, and never past `Limits.WaitMax`), and the
+  requests in flight to the host still never exceed its slots. Once a further request followed the host's bytes, the host has answered on the
   tunnel: a tunnel whose client and host take turns (HTTP/1.1) is idle one second after the host's
   answer; one whose client offered HTTP/2 only after the same 30 seconds, because the host's own
   control frames (window updates, pings) are host bytes that cannot be told from an answer.
@@ -149,7 +161,12 @@ flight over HTTP/1.1.
 - a connection whose wait ends just as a connection closed for a waiter frees its slot takes that slot
   instead of being refused, and once a connection has been refused, no other connection is closed for
   it;
-- a connection that finds no slot for 15 seconds (`Limits.DialTimeout`), every slot being held by a
+- **the whole wait of a connection ends before the tool's own request timeout** (`Limits.WaitMax`, which
+  the tool host sets to 80 % of the level's request timeout: 8 seconds at Standard). The tool's clock runs
+  while its connection waits here. A tool that timed out on that wait would count a failure of a host that
+  was never asked, and give a healthy host up after a few of them; it reads the forwarder's refusal
+  instead, and the host is a gap;
+- a connection that finds no slot for 15 seconds (`Limits.DialTimeout`), or for `Limits.WaitMax` when that is shorter, every slot being held by a
   connection with a request in flight (and no unsure tunnel quiet, above), is refused, and **its host is a coverage gap** `slots_full` (detail
   "a connection was refused: every connection slot of the host's budget stayed in use"): the request
   never left, so the result must not read as "nothing found" for that host. The sensor's own bound
@@ -158,6 +175,11 @@ flight over HTTP/1.1.
   does). The gap is never reported as the host pushing back, and it is not a reason to hold the host's
   findings.
   It is the weakest gap reason: anything the host did itself (`rate_floor`, `blocked`, ...) replaces it.
+
+**The answer to CONNECT** carries `Content-Length: 0`. RFC 9110 (9.3.6) has a client ignore a length there,
+and clients that follow it do. The raw HTTP client of a scan tool, used for requests that must be sent byte
+for byte, reads the answer as an ordinary response: without a length it waited for the tunnel to close and
+never sent its request.
 
 **Requests on a tunnel the forwarder does not read** (`egress/tunnel.go`). The forwarder does not
 terminate TLS for ordinary HTTPS: that would break every check that inspects the certificate and put the
@@ -252,8 +274,8 @@ installed in an adapter directory, a tool given to `Kit.AddTool`, a retest. A ca
 services (vulnerability databases and image registries, rule and pack hosts, RDAP and ASN services) and
 never connect to their targets declare `egress-proxy`. Their forwarder cannot tell such a host from a
 target, so every host they reach gets the per-host budget: on Gentle 5 requests per second and **two
-open connections per host and per address**. A transfer that holds a connection longer than the slot
-wait (15 seconds) keeps its slot, so a third parallel connection to the same host (long image layer
+transfers at a time per host and per address**. A transfer that holds a connection longer than the slot
+wait (15 seconds, or `Limits.WaitMax` when shorter) keeps its slot, so a third parallel connection to the same host (long image layer
 downloads in parallel, for example) may be refused with `slots_full`, and a vendor's 429 makes the
 run partial like a target's. Standard and Fast are rarely affected; a sensor that pulls large images
 on Gentle may see such gaps.
@@ -444,8 +466,9 @@ read. That is deliberate: a limit a sensor cannot read must never be dropped sil
   hold or cooldown. What one name answers slows the other names of its address and never stops them.
 - No tool that can connect to its targets (network `targets`, `egress-proxy`, or `vendor` with a target
   among its vendor hosts) starts without a budget: the tool host refuses it, on every path.
-- The connections open to a host never exceed its slots; an idle one is closed for a connection that
-  needs its slot.
+- The requests in flight to a host over HTTP/1.1 never exceed its slots, and the connections open to it
+  never exceed three times its slots. A silent tunnel has a slot again before its first byte leaves; an
+  idle connection is closed for one that needs its slot.
 - A connection the budget's slots refused is reported as a coverage gap of its host (`slots_full`), never
   as a host with nothing found and never as the host pushing back.
 - What is not held is stated above and is not hidden: the requests of a client that packs several into
@@ -458,7 +481,7 @@ read. That is deliberate: a limit a sensor cannot read must never be dropped sil
 - A target that sends a byte at least every second (or every 30 seconds on an unsure tunnel) is never
   quiet, so its connection keeps its slot until the tool or the task ends it. Only a host in the scan's
   own scope can do this, and only to the names that share its address in the same task: each
-  connection that waits behind it waits at most 45 seconds (one of the task's connections, one timer)
+  connection that waits behind it waits at most `Limits.WaitMax` (45 seconds where that is not set)
   and is then refused, and every refusal is a visible `slots_full` gap, never a silent miss.
 - Nothing rotates addresses or changes the identification to get past a block. The only reactions are to
   slow down, to stop sending to a host whose breaker opened, and to report.
