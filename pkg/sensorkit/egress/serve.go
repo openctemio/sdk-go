@@ -274,7 +274,23 @@ func statusOf(err error) int {
 	return http.StatusBadGateway
 }
 
+// AnswerHeader marks an answer to an http:// request that the forwarder gave
+// itself, because the target never saw the request or did not answer it. Its
+// value is AnswerRefused (the task may not send it) or AnswerFailed (it was
+// not sent, or got no answer). What a target sends passes unchanged, so a
+// target can set the header too: a tool may only take a marked answer for no
+// answer, never for a result.
+const (
+	AnswerHeader  = "X-Openctem-Egress"
+	AnswerRefused = "refused"
+	AnswerFailed  = "failed"
+)
+
 func writeHTTPError(c net.Conn, status int, msg string) {
+	mark := AnswerFailed
+	if status == http.StatusForbidden {
+		mark = AnswerRefused
+	}
 	msg = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return ' '
@@ -284,8 +300,8 @@ func writeHTTPError(c net.Conn, status int, msg string) {
 	if len(msg) > 256 {
 		msg = msg[:256]
 	}
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
-		status, http.StatusText(status), len(msg), msg)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n%s: %s\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
+		status, http.StatusText(status), AnswerHeader, mark, len(msg), msg)
 }
 
 // SOCKS5 (RFC 1928), CONNECT only, no authentication.

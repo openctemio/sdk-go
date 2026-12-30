@@ -436,8 +436,8 @@ func writeHTTPResponse(w io.Writer, status int, err error, keep bool) {
 	if keep {
 		conn = "keep-alive"
 	}
-	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nX-Openctem-Egress: refused\r\nConnection: %s\r\nContent-Length: %d\r\n\r\n%s",
-		status, http.StatusText(status), conn, len(msg), msg)
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n%s: %s\r\nConnection: %s\r\nContent-Length: %d\r\n\r\n%s",
+		status, http.StatusText(status), AnswerHeader, AnswerRefused, conn, len(msg), msg)
 }
 
 // tlsAuthority is a forwarder's own certificate authority: created on the

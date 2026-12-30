@@ -51,6 +51,11 @@ func TestVerdictCodeIsClosedSet(t *testing.T) {
 	if vs[0].Code != tool.CodeTemplateNotFound || vs[1].Code != "" {
 		t.Fatalf("%+v", vs)
 	}
+	n := retestAsm(t)
+	_ = n.Verdict("i0", tool.VerdictReport{Verdict: tool.Unverifiable, Detail: "x", Code: "not_sent"})
+	if n.Verdicts(nil)[0].Code != "not_sent" || tool.CodeNotSent.RuntimeOnly() {
+		t.Fatal("a tool may say that a check could not be sent")
+	}
 	c := retestAsm(t)
 	_ = c.Verdict("i0", tool.VerdictReport{Verdict: tool.StillPresent, Code: tool.CodeNoVerdict})
 	if c.Verdicts(nil)[0].Code != "" {
