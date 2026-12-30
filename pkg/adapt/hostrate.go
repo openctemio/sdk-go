@@ -211,6 +211,10 @@ const (
 	// is partial; the target keeps the outcome the tool gave it, and the
 	// gap alone marks the host not covered.
 	GapSlotsFull = "slots_full"
+	// GapChecksUnanswered: more checks got no answer from the host than the
+	// run log lists (runlog.MaxNotRun), so the host counts as not covered
+	// instead. Like GapSlotsFull it changes no target's outcome.
+	GapChecksUnanswered = "checks_unanswered"
 )
 
 // GapDetailSlotsFull is the detail of the GapSlotsFull gap.
@@ -1258,7 +1262,7 @@ func gapRank(r string) int {
 		return 3
 	case GapRateFloor:
 		return 2
-	case GapSlotsFull:
+	case GapSlotsFull, GapChecksUnanswered:
 		// The weakest: anything the host itself did says more.
 		return 1
 	}

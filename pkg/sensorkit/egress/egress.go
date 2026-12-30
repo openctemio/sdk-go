@@ -305,10 +305,9 @@ type Forwarder struct {
 	dropped     int
 	tally       Tally
 	conns       chan struct{}
-	// plain says, by host:port the task asked over plain HTTP, whether it
-	// ever answered; plainShort: not all are in it (noanswer.go, under mu).
-	plain      map[string]bool
-	plainShort bool
+	// undelivered are the requests the forwarder answered itself
+	// (noanswer.go, under mu).
+	undelivered undelivered
 	// hostConns are the per-host connection slots (Limits.PerHostConns);
 	// hostMu also guards the waiters and idle connections of every pool
 	// and the state of every connSlots.

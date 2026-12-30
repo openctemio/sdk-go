@@ -134,8 +134,12 @@ func (f *Forwarder) dialFor(ctx context.Context, c net.Conn, br *bufio.Reader, p
 const connectEstablished = "HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\n"
 
 func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader, lift func()) {
+	line := firstLine(br)
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if !connEnded(err) {
+			f.noteMalformed(line)
+		}
 		writeHTTPError(c, http.StatusBadRequest, "malformed proxy request")
 		return
 	}
@@ -169,12 +173,14 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		return
 	}
 	if req.URL == nil || req.URL.Host == "" || !strings.EqualFold(req.URL.Scheme, "http") {
+		f.noteMalformed(line)
 		writeHTTPError(c, http.StatusBadRequest, "only CONNECT and absolute http:// requests are proxied")
 		return
 	}
 	port := 80
 	if p := req.URL.Port(); p != "" {
 		if port, err = strconv.Atoi(p); err != nil {
+			f.noteMalformed(line)
 			writeHTTPError(c, http.StatusBadRequest, "bad port")
 			return
 		}
@@ -186,16 +192,21 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		f.serveOOB(ctx, c, req, lift)
 		return
 	}
-	f.askedPlain(host, port, false)
+	path := sentPath(req)
 	if g := f.guardFor(host, port); g != nil {
 		if err := g.check(req); err != nil {
 			g.refuse(req.Host, err)
+			f.noteUndelivered(host, port, path)
 			writeRefusal(c, err, false) // one request per proxied connection
 			return
 		}
 	}
 	up, rec, err := f.dial(ctx, "http", host, port)
 	if err != nil {
+		// After a reset, or when the tool gave up waiting, the tool knows.
+		if !errors.Is(err, adapt.ErrGivenUp) && !clientLeft(c, br) {
+			f.noteUndelivered(host, port, path)
+		}
 		refuseDial(c, err)
 		return
 	}
@@ -215,6 +226,9 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		_ = up.Close()
 		rec.BytesOut = out.n.Load()
 		f.record(*rec)
+		if !clientLeft(c, br) {
+			f.noteUndelivered(host, port, path)
+		}
 		writeHTTPError(c, http.StatusBadGateway, "upstream write failed")
 		return
 	}
@@ -237,6 +251,7 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		// the client unchanged. The body start is read from that buffer
 		// only: the bounded head read above is the sole read of the host.
 		status = resp.StatusCode
+		f.noteRedirect("http", host, port, path, resp)
 		f.observeResponse(pr, resp, bufferedBody(hr, resp))
 		_ = up.SetReadDeadline(time.Time{})
 	} else {
@@ -244,9 +259,6 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			_ = up.SetReadDeadline(time.Time{})
 		}
-	}
-	if head.Len() > 0 {
-		f.askedPlain(host, port, true)
 	}
 	n, _ := c.Write(head.Bytes())
 	rest, _ := io.Copy(c, ur)
@@ -521,6 +533,7 @@ func (f *Forwarder) whenAbandoned(br *bufio.Reader, start time.Time, cut func())
 func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up net.Conn, rec *Record) {
 	var out, in int64
 	pr := peerOfRecord(rec)
+	f.noteTunnel()
 	f.logRequest(reqlog.KindConnect, rec, time.Now(), nil, 0)
 	// The tunnel holds its connection slots while it is open. It is idle
 	// while it is quiet after the host's answer, and busy again with the
