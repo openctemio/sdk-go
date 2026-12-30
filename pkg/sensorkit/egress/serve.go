@@ -251,7 +251,7 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		// the client unchanged. The body start is read from that buffer
 		// only: the bounded head read above is the sole read of the host.
 		status = resp.StatusCode
-		f.noteRedirect("http", host, port, path, resp)
+		f.noteRedirect(false, host, port, path, resp)
 		f.observeResponse(pr, resp, bufferedBody(hr, resp))
 		_ = up.SetReadDeadline(time.Time{})
 	} else {

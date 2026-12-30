@@ -343,11 +343,7 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 			return
 		}
 		f.observeResponse(host, resp, bufferedBody(ubr, resp))
-		scheme := "http"
-		if g.tls {
-			scheme = "https"
-		}
-		f.noteRedirect(scheme, g.host, g.port, sentPath(req), resp)
+		f.noteRedirect(g.tls, g.host, g.port, sentPath(req), resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			_ = resp.Body.Close()
 			return

@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -32,8 +35,10 @@ import (
 // tool's own trace which check asked it. A tunnel that is not opened, or ends
 // without an answer, needs none of this: that fails toward the tool itself.
 //
-// Kept are the host, the port and a hash of the path and of the query: never
-// the path or the query itself, a header or a body.
+// Kept are the host, the port and a keyed hash of the path and of the query:
+// never the path or the query itself, a header or a body. The key is random,
+// made for each task and told only with the list: without it a short path or
+// query cannot be found by trying.
 
 // NoAnswerPath is where the forwarder tells, when it is asked itself
 // (GET /path at the relay's own address, not through it): a request for a
@@ -55,12 +60,34 @@ const (
 	noAnswerTimeout  = 20 * time.Second
 )
 
+// HashKey is the key of a task's hashes. It is never printed or logged.
+type HashKey []byte
+
+const hashKeyBytes = 32
+
+// NewHashKey makes a random key.
+func NewHashKey() HashKey {
+	k := make(HashKey, hashKeyBytes)
+	_, _ = rand.Read(k) // never fails (crypto/rand)
+	return k
+}
+
+func (HashKey) String() string       { return "[key]" }
+func (HashKey) GoString() string     { return "[key]" }
+func (HashKey) LogValue() slog.Value { return slog.StringValue("[key]") }
+
+func (k HashKey) hash(s string) string {
+	m := hmac.New(sha256.New, k)
+	_, _ = io.WriteString(m, s)
+	return hex.EncodeToString(m.Sum(nil)[:8])
+}
+
 // Address is what is remembered of a request's address.
 type Address struct {
 	// Dest is host:port, the host as runlog.Key writes it.
 	Dest string `json:"dest"`
-	// Path and Query are hashes of the path and of the query, unescaped; Query
-	// is empty without one. A tool's own record of a request may write the
+	// Path and Query are keyed hashes of the path and of the query, unescaped;
+	// Query is empty without one. A tool's own record of a request may write the
 	// query in another way still: Query is then another, and Path the same.
 	Path  string `json:"path"`
 	Query string `json:"query,omitempty"`
@@ -72,8 +99,8 @@ func (a Address) Host() string {
 	return h
 }
 
-// IsRoot reports whether the address has no path and no query.
-func (a Address) IsRoot() bool { return a.Path == textKey("/") && a.Query == "" }
+// IsRoot reports whether address a has no path and no query.
+func (k HashKey) IsRoot(a Address) bool { return a.Path == k.hash("/") && a.Query == "" }
 
 // Undelivered are requests to one address that never got the target's answer.
 type Undelivered struct {
@@ -88,6 +115,8 @@ type Undelivered struct {
 
 // NoAnswer lists the requests of a task that never got the target's answer.
 type NoAnswer struct {
+	// Key is the key of the hashes, the same for the whole task.
+	Key      HashKey       `json:"key"`
 	Requests []Undelivered `json:"requests"`
 	// Hosts are the hosts with more such addresses than are listed, with the
 	// number of the requests to them; none of theirs is in Requests.
@@ -109,7 +138,7 @@ func (n NoAnswer) Since(before NoAnswer) NoAnswer {
 		seen[u.Address] = u.Count
 		host[u.Host()] += u.Count
 	}
-	out := NoAnswer{Requests: []Undelivered{}, Hosts: map[string]int{}, Opaque: n.Opaque, Short: n.Short}
+	out := NoAnswer{Key: n.Key, Requests: []Undelivered{}, Hosts: map[string]int{}, Opaque: n.Opaque, Short: n.Short}
 	for _, u := range n.Requests {
 		if u.Count -= seen[u.Address]; u.Count > 0 {
 			out.Requests = append(out.Requests, u)
@@ -124,7 +153,7 @@ func (n NoAnswer) Since(before NoAnswer) NoAnswer {
 }
 
 // AddressOf is the address of an absolute URL. ok is false when it names no usable host.
-func AddressOf(rawURL string) (a Address, ok bool) {
+func (k HashKey) AddressOf(rawURL string) (a Address, ok bool) {
 	scheme, rest, found := strings.Cut(rawURL, "://")
 	if !found {
 		return Address{}, false
@@ -151,10 +180,10 @@ func AddressOf(rawURL string) (a Address, ok bool) {
 			port = int(n)
 		}
 	}
-	return addressAt(host, port, path)
+	return k.addressAt(host, port, path)
 }
 
-func addressAt(host string, port int, path string) (Address, bool) {
+func (k HashKey) addressAt(host string, port int, path string) (Address, bool) {
 	h := runlog.Key(host)
 	if h == "" || port == 0 {
 		return Address{}, false
@@ -163,12 +192,12 @@ func addressAt(host string, port int, path string) (Address, bool) {
 	path, _, _ = strings.Cut(path, "#")
 	path, query, _ := strings.Cut(path, "?")
 	if query = readable(query); query != "" {
-		a.Query = textKey(query)
+		a.Query = k.hash(query)
 	}
 	// An escaped question mark reads as the start of a query in some records.
 	path, _, _ = strings.Cut(readable(path), "?")
 	path, _, _ = strings.Cut(path, "#")
-	a.Path = textKey(cmp.Or(path, "/"))
+	a.Path = k.hash(cmp.Or(path, "/"))
 	return a, true
 }
 
@@ -205,11 +234,6 @@ func unescape(s string) string {
 		out = append(out, s[i])
 	}
 	return string(out)
-}
-
-func textKey(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:8])
 }
 
 // sentPath is the path and query of a request as the tool sent it.
@@ -255,7 +279,7 @@ type undelivered struct {
 // noteUndelivered remembers a request to host:port that the forwarder
 // answered itself.
 func (f *Forwarder) noteUndelivered(host string, port int, path string) {
-	f.noteAddress(addressAt(host, port, path))
+	f.noteAddress(f.hashKey.addressAt(host, port, path))
 }
 
 // noteMalformed remembers a request the forwarder cannot read (a check may
@@ -269,7 +293,7 @@ func (f *Forwarder) noteMalformed(line string) {
 	if i := strings.LastIndex(target, " HTTP/"); i >= 0 {
 		target = target[:i]
 	}
-	f.noteAddress(AddressOf(target))
+	f.noteAddress(f.hashKey.AddressOf(target))
 }
 
 // firstLine is the first line br has to give, up to its size; nothing is taken.
@@ -339,17 +363,22 @@ func (u *undelivered) dropHost(h string) {
 	u.over[h] = n
 }
 
-// noteRedirect remembers where an answer of the target sent the tool.
-func (f *Forwarder) noteRedirect(scheme, host string, port int, path string, resp *http.Response) {
+// noteRedirect remembers where an answer of the target (secure: over TLS)
+// sent the tool.
+func (f *Forwarder) noteRedirect(secure bool, host string, port int, path string, resp *http.Response) {
 	loc := resp.Header.Get("Location")
 	if resp.StatusCode < 300 || resp.StatusCode > 399 || loc == "" {
 		return
 	}
-	from, ok := addressAt(host, port, path)
+	from, ok := f.hashKey.addressAt(host, port, path)
 	if !ok {
 		return
 	}
-	base, err := url.Parse(scheme + "://" + from.Dest + path)
+	scheme := "http://"
+	if secure {
+		scheme = "https://"
+	}
+	base, err := url.Parse(scheme + from.Dest + path)
 	if err != nil {
 		return
 	}
@@ -357,7 +386,7 @@ func (f *Forwarder) noteRedirect(scheme, host string, port int, path string, res
 	if err != nil {
 		return
 	}
-	to, ok := AddressOf(next.String())
+	to, ok := f.hashKey.AddressOf(next.String())
 	if !ok || to == from {
 		return
 	}
@@ -396,7 +425,7 @@ func (f *Forwarder) noAnswer() NoAnswer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u := &f.undelivered
-	out := NoAnswer{Requests: []Undelivered{}, Hosts: maps.Clone(u.over), Opaque: u.opaque, Short: u.short}
+	out := NoAnswer{Key: f.hashKey, Requests: []Undelivered{}, Hosts: maps.Clone(u.over), Opaque: u.opaque, Short: u.short}
 	for a, n := range u.count {
 		from, all := u.leadingTo(a)
 		out.Short = out.Short || !all
@@ -449,7 +478,7 @@ func AskNoAnswer(ctx context.Context, relay string) (NoAnswer, error) {
 	if err := json.Unmarshal(b, &out); err != nil {
 		return NoAnswer{}, err
 	}
-	if out.Requests == nil {
+	if out.Requests == nil || len(out.Key) != hashKeyBytes {
 		return NoAnswer{}, errors.New("egress: the relay sent no list")
 	}
 	return out, nil

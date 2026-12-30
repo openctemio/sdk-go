@@ -308,6 +308,7 @@ type Forwarder struct {
 	// undelivered are the requests the forwarder answered itself
 	// (noanswer.go, under mu).
 	undelivered undelivered
+	hashKey     HashKey
 	// hostConns are the per-host connection slots (Limits.PerHostConns);
 	// hostMu also guards the waiters and idle connections of every pool
 	// and the state of every connSlots.
@@ -466,7 +467,7 @@ func (f *Forwarder) Opaque(host string, port int) bool {
 // no trailing dot); their pinned addresses join the admitted prefixes.
 func New(scope Scope, limits Limits) *Forwarder {
 	limits = limits.withDefaults()
-	f := &Forwarder{scope: scope, limits: limits, unsureIdle: UnsureSlotIdle, names: map[string][]netip.Addr{}, pinned: map[netip.Addr][]string{},
+	f := &Forwarder{scope: scope, limits: limits, hashKey: NewHashKey(), unsureIdle: UnsureSlotIdle, names: map[string][]netip.Addr{}, pinned: map[netip.Addr][]string{},
 		tally:    Tally{Targets: map[string]TargetTally{}},
 		rate:     rate.NewLimiter(rate.Limit(limits.Rate), max(1, int(limits.Rate))),
 		hostRate: adapt.NewHostRate(limits.PerHostRate),

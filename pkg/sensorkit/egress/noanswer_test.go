@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -80,9 +81,9 @@ func (r *noAnswerRig) list(t *testing.T) map[Address]Undelivered {
 	return out
 }
 
-func mustAddress(t *testing.T, u string) Address {
+func (r *noAnswerRig) address(t *testing.T, u string) Address {
 	t.Helper()
-	a, ok := AddressOf(u)
+	a, ok := r.f.hashKey.AddressOf(u)
 	if !ok {
 		t.Fatalf("no address: %s", u)
 	}
@@ -105,8 +106,8 @@ func TestTheForwarderListsWhatWasNotDelivered(t *testing.T) {
 	r.get(t, r.base+"/admin/x")
 	got := r.list(t)
 	for u, n := range map[string]int{"http://app.test:9/a/%2e%2e/b?secret=1": 2, "http://app.test:9/a/%2e%2e/b?secret=2": 1, "http://other.test": 1, r.base + "/admin/x": 1} {
-		if got[mustAddress(t, u)].Count != n {
-			t.Errorf("%s: %+v, want %d", u, got[mustAddress(t, u)], n)
+		if got[r.address(t, u)].Count != n {
+			t.Errorf("%s: %+v, want %d", u, got[r.address(t, u)], n)
 		}
 	}
 	if len(got) != 4 || len(r.asked) != 1 {
@@ -137,7 +138,7 @@ func TestARequestThatCannotBeReadIsListedByItsAddress(t *testing.T) {
 		"https://app.test/x":    "GET https://app.test/x HTTP/1.1\r\nHost: app.test\r\n\r\n",
 	} {
 		send(request)
-		if got := r.list(t); got[mustAddress(t, u)].Count != 1 {
+		if got := r.list(t); got[r.address(t, u)].Count != 1 {
 			t.Errorf("%s: not in %v", u, got)
 		}
 	}
@@ -156,8 +157,8 @@ func TestARequestThatCannotBeReadIsListedByItsAddress(t *testing.T) {
 func TestTheForwarderKnowsWhichRedirectLedToARefusedAddress(t *testing.T) {
 	r := newNoAnswerRig(t, &webscope.Scope{DenyPaths: []string{"/admin"}})
 	r.get(t, r.base+"/start?to="+url.QueryEscape("/next?to=/admin/x"))
-	u := r.list(t)[mustAddress(t, r.base+"/admin/x")]
-	if u.Count != 1 || len(u.From) != 2 || u.From[0] != mustAddress(t, r.base+"/next?to=/admin/x") || u.From[1] != mustAddress(t, r.base+"/start?to=/next?to=/admin/x") {
+	u := r.list(t)[r.address(t, r.base+"/admin/x")]
+	if u.Count != 1 || len(u.From) != 2 || u.From[0] != r.address(t, r.base+"/next?to=/admin/x") || u.From[1] != r.address(t, r.base+"/start?to=/next?to=/admin/x") {
 		t.Errorf("got %+v", u)
 	}
 }
@@ -179,7 +180,12 @@ func TestAHostWithTooManyAddressesIsCounted(t *testing.T) {
 }
 
 func TestAddressOf(t *testing.T) {
-	same := func(a, b string) bool { x, ok := AddressOf(a); y, ok2 := AddressOf(b); return ok && ok2 && x == y }
+	k := NewHashKey()
+	same := func(a, b string) bool {
+		x, ok := k.AddressOf(a)
+		y, ok2 := k.AddressOf(b)
+		return ok && ok2 && x == y
+	}
 	for _, p := range [][2]string{{"http://A.example.com./x?y=/z", "http://a.example.com:80/x?y=%2Fz"}, {"https://u@a.example.com", "https://a.example.com:443/#f"}, {"http://[2001:DB8::1]/", "http://[2001:db8::1]:80"},
 		{"http://a.example.com/%61/%20x/%C3%BC?q", "http://a.example.com/a/+x/%c3%bc?q"}, {"http://a.example.com?a=1 or 2 ", "http://a.example.com/?a=1+or%202+"},
 		{"http://a.example.com/?a=%zz%20b", "http://a.example.com/?a=%zz+b"}, {"http://a.example.com/x?", "http://a.example.com/x"}, {"http://a.example.com/%2561", "http://a.example.com/a"}} {
@@ -194,8 +200,26 @@ func TestAddressOf(t *testing.T) {
 		}
 	}
 	for _, u := range []string{"a.example.com/x", "ftp://a.example.com/", "http://:80/", "http://a:99999999/"} {
-		if a, ok := AddressOf(u); ok {
+		if a, ok := k.AddressOf(u); ok {
 			t.Errorf("%s: %+v", u, a)
+		}
+	}
+}
+
+// The hashes of two tasks do not compare, and no key is printed.
+func TestTheHashesAreKeyed(t *testing.T) {
+	const u = "http://a.example.com/x?q=1"
+	a, b := New(Scope{}, Limits{}), New(Scope{}, Limits{})
+	x, _ := a.hashKey.AddressOf(u)
+	y, _ := b.hashKey.AddressOf(u)
+	if x.Path == y.Path || x.Query == y.Query || x.Dest != y.Dest {
+		t.Errorf("%+v and %+v", x, y)
+	}
+	list, buf := a.noAnswer(), &strings.Builder{}
+	slog.New(slog.NewTextHandler(buf, nil)).Info("x", "key", list.Key)
+	for _, s := range []string{fmt.Sprint(list), fmt.Sprintf("%+v", list), fmt.Sprintf("%#v", list), buf.String()} {
+		if !strings.Contains(s, "[key]") {
+			t.Errorf("the key is printed: %s", s)
 		}
 	}
 }
@@ -205,6 +229,7 @@ func TestAskNoAnswerTakesOnlyTheList(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"an older relay": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) },
 		"no list":        func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) },
+		"no key":         func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"requests":[]}`) },
 		"not JSON":       func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `<html>`) },
 	} {
 		s := httptest.NewServer(h)
