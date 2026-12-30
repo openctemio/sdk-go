@@ -589,13 +589,15 @@ func slotsOf(c net.Conn) *connSlots {
 type tunnelActivity struct {
 	last     atomic.Int64 // unix nanoseconds
 	fromHost atomic.Bool
-	// sent: the tool has sent bytes on the tunnel.
-	sent atomic.Bool
+	// sent: the tool has sent bytes on the tunnel; heard: the host has.
+	sent, heard atomic.Bool
 }
 
 func (a *tunnelActivity) touch(fromHost bool) {
 	a.fromHost.Store(fromHost)
-	if !fromHost {
+	if fromHost {
+		a.heard.Store(true)
+	} else {
 		a.sent.Store(true)
 	}
 	a.last.Store(time.Now().UnixNano())

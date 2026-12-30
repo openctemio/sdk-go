@@ -319,6 +319,26 @@ slows" above).
 | a reset on a connection the host accepted | refuses that request; twenty in a row are a block |
 | a clean window after a back-off | a tenth of the budget is added back; a breaker that opened is closed by the first request that is answered after its open time |
 | three breaker openings in one task | the host is given up for the task |
+| ten dials in a row without an answer (a timeout, no route) to one port that never accepted a connection | **that port** is left alone for 15 s (then 30 s, up to 2 minutes), with one dial after each pause; after the third it counts as given up. The host's other ports are dialed as before |
+
+**A port that never answers** (`HostRate.ReportNoAnswer`). A scan of ports meets thousands of filtered ports,
+so one failed dial says nothing. The same port asked ten times in a row is a tool that keeps asking a port
+that is not there, and each such dial holds a connection slot until it times out. A connection that is
+accepted, and a refused one (the host answers there), clear the port. The host becomes a coverage gap
+(`breaker_open`, cause `no_answer`) when none of its ports accepted a connection, or when a port that was
+left alone opened later and dials had been refused meanwhile. A host with an open port and a filtered one is
+covered as before. Hosts past the bound of tracked hosts share one state and are not judged this way.
+
+**Given up: a reset, not an answer.** While a breaker is open for a pause, a refused connection is answered
+503. To a tool any answer is a working host, so it goes on asking. Once a host or a port is given up for the
+task the connection is reset instead (`adapt.ErrGivenUp`; the sandbox's relay passes the reset on): the tool
+counts the failure and leaves the target alone. The host is a gap in the result whatever the tool's exit
+status.
+
+**A request the tool gave up** (`Limits.Patience`, the level's request timeout). When the tool has closed its
+side and the host has sent nothing for that long, the connection to the host ends and the timeout counts. Its
+slot is free again at once, not after the two minutes of the idle bound. A client that closed only its sending
+side still gets an answer that comes within that time.
 
 A run that met push-back completes **partial**: the hosts are listed as coverage gaps and everything the
 tool delivered is kept. Nothing is dropped because a host throttled. `host_stats[].opened_by` records the

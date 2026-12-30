@@ -178,6 +178,12 @@ type Limits struct {
 	// and takes one again before its first byte is passed on
 	// (connSlots.hush, connSlots.wake).
 	SilentConns int
+	// Patience is the tool's own request timeout (0: not known). A tool that
+	// closes its side after waiting that long for a host's first byte gave
+	// the request up: the connection to the host ends then instead of holding
+	// its slots until UpstreamIdle, and the host is told apart from one that
+	// answers (a timeout, adapt.Failed).
+	Patience time.Duration
 	// WaitMax bounds the whole time one connection waits for its slots and
 	// for the rate (0: DialTimeout for a slot, no bound for the rate). Set
 	// it below the tool's own request timeout: the tool's clock runs while
@@ -640,13 +646,23 @@ func (f *Forwarder) boundWait(ctx context.Context) (context.Context, context.Can
 }
 
 // hostTurn waits for one of the host's slots, then for the task's and the
-// host's rate. On an error no slot is held.
-func (f *Forwarder) hostTurn(wait context.Context, key string) (func(), *slotPool, error) {
+// host's rate. On an error no slot is held. A port left alone because it
+// never answers (adapt.HostRate.ReportNoAnswer) is refused at once, and
+// again after the wait: it may have been given up meanwhile, and after a
+// pause one dial goes first.
+func (f *Forwarder) hostTurn(wait context.Context, key string, port int) (func(), *slotPool, error) {
+	if err := f.hostRate.PortRefused(key, port); err != nil {
+		return nil, nil, err
+	}
 	release, pool, err := f.hostSlot(wait, key)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := f.allowRate(wait, key); err != nil {
+		release()
+		return nil, nil, err
+	}
+	if err := f.hostRate.AcquirePort(key, port); err != nil {
 		release()
 		return nil, nil, err
 	}
@@ -697,7 +713,7 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 		var cancel context.CancelFunc
 		wait, cancel = f.boundWait(wait)
 		defer cancel()
-		release, hostPool, err = f.hostTurn(wait, key)
+		release, hostPool, err = f.hostTurn(wait, key, port)
 	}
 	if err != nil {
 		return nil, nil, f.waitEnded(wait, rec, key, err)
@@ -714,6 +730,7 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 	if _, ok := f.names[normName(host)]; ok {
 		dctxBase = WithScopedName(dctxBase)
 	}
+	noAnswer := true           // no address answered a dial: each timed out or has no route
 	var pathErr *UpstreamError // the last failure was the path's (UpstreamError.PathFault)
 	for _, a := range addrs {
 		// The address's own slot and rate: every name of the task that is
@@ -753,16 +770,8 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 			ue = nil
 		}
 		pathFault := ue != nil && ue.PathFault()
-		switch {
-		case ctx.Err() != nil || pathFault:
-			// Nothing learned about the target.
-		case ue != nil && ue.TargetClass.Valid():
-			// What the proxy said about the target, never the proxy's
-			// own address (the reach summary is shown with the run).
-			target.Record(reach.Observation{Target: host, Addr: a, Port: port, Class: ue.TargetClass,
-				Detail: "through the proxy pool: " + string(ue.TargetClass)})
-		default:
-			target.RecordErr(host, a, port, err)
+		if ctx.Err() == nil && !pathFault {
+			recordReach(target, host, a, port, err, ue)
 		}
 		if err == nil {
 			f.hostRate.ReportDial(key, port, nil)
@@ -786,6 +795,7 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 			return bc, rec, nil
 		}
 		releaseAddr()
+		noAnswer = noAnswer && gotNoAnswer(err, ue)
 		lastErr, targetErr, pathErr = err, !pathFault, nil
 		if pathFault {
 			pathErr = ue
@@ -801,7 +811,7 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 		return nil, nil, f.waitEnded(wait, rec, key, lastErr)
 	}
 	if ctx.Err() == nil && targetErr {
-		f.hostRate.ReportDial(key, port, lastErr)
+		f.reportFailedDial(key, port, lastErr, noAnswer && !canary)
 	}
 	if ctx.Err() == nil && pathErr != nil {
 		// The connection never left through the pool: that part of the
@@ -813,6 +823,36 @@ func (f *Forwarder) dialWait(ctx, wait context.Context, protocol, host string, p
 	rec.Verdict, rec.Reason = Allowed, "dial failed: "+lastErr.Error()
 	f.record(*rec)
 	return nil, nil, lastErr
+}
+
+// recordReach notes the outcome of one dial at the target (not of a fault on
+// the way there). ue is what the upstream proxy said about the target, never
+// the proxy's own address: the reach summary is shown with the run.
+func recordReach(target *reach.Recorder, host string, a netip.Addr, port int, err error, ue *UpstreamError) {
+	if ue == nil || !ue.TargetClass.Valid() {
+		target.RecordErr(host, a, port, err)
+		return
+	}
+	target.Record(reach.Observation{Target: host, Addr: a, Port: port, Class: ue.TargetClass,
+		Detail: "through the proxy pool: " + string(ue.TargetClass)})
+}
+
+// gotNoAnswer reports whether a failed dial got no answer from the target: it
+// timed out or found no route, seen here or by the upstream proxy (ue).
+func gotNoAnswer(err error, ue *UpstreamError) bool {
+	class := reach.Classify(err)
+	if ue != nil {
+		class = ue.TargetClass
+	}
+	return class == reach.Timeout || class == reach.NoRoute
+}
+
+// reportFailedDial feeds a dial that failed at the target to its state.
+func (f *Forwarder) reportFailedDial(key string, port int, err error, noAnswer bool) {
+	f.hostRate.ReportDial(key, port, err)
+	if noAnswer {
+		f.hostRate.ReportNoAnswer(key, port)
+	}
 }
 
 // noteRunLog records a connection that opened toward a target (not a

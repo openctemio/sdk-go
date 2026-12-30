@@ -410,6 +410,9 @@ type hostState struct {
 	// connections (resetRefusal).
 	runReset  int
 	openPorts []int
+	// deadPorts are the ports that never accepted a connection and whose
+	// dials got no answer (deadport.go).
+	deadPorts map[int]*deadPort
 
 	min       float64
 	throttled bool
@@ -637,7 +640,7 @@ func (c *HostRate) acquire(ctx context.Context, host string) error {
 		trips := h.trips // read under the lock: another request may trip the breaker
 		c.mu.Unlock()
 		c.emit(ch)
-		return fmt.Errorf("%w: %s gave up after %d breaker trips", ErrHostUnavailable, host, trips)
+		return fmt.Errorf("%w: %w: %s gave up after %d breaker trips", ErrHostUnavailable, ErrGivenUp, host, trips)
 	case open:
 		if now.Before(h.openUntil) {
 			c.lose(h, GapBreakerOpen, "the host stopped answering")
@@ -1050,6 +1053,7 @@ func (c *HostRate) ReportDial(host string, port int, err error) {
 		if !slices.Contains(h.openPorts, port) && len(h.openPorts) < c.b.MaxOpenPorts {
 			h.openPorts = append(h.openPorts, port)
 		}
+		c.portOpenedLocked(h, port)
 		c.mu.Unlock()
 		c.Report(host, Event{Signal: Connected})
 		return
@@ -1061,6 +1065,9 @@ func (c *HostRate) ReportDial(host string, port int, err error) {
 	c.mu.Lock()
 	h := c.state(host, c.now())
 	known := slices.Contains(h.openPorts, port)
+	if reason == ReasonRefused {
+		delete(h.deadPorts, port) // the host answers there: closed, not silent
+	}
 	c.mu.Unlock()
 	if known {
 		c.Report(host, Event{Signal: Failed, Reason: reason})
@@ -1334,6 +1341,7 @@ func (c *HostRate) Summary() Summary {
 	slices.SortFunc(states, func(a, b *hostState) int { return strings.Compare(a.name, b.name) })
 	first := true
 	for _, h := range states {
+		c.deadPortGapLocked(h)
 		if !h.alias {
 			s.Hosts++
 		}

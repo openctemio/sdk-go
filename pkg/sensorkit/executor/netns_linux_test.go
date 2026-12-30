@@ -5,11 +5,13 @@ package executor
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -195,5 +197,47 @@ func TestConfinedToolKeepsTheSandbox(t *testing.T) {
 	}
 	if out, _ := runTool(t, b, TaskSpec{ID: "write"}, "write", "own.txt"); out != "OK" {
 		t.Errorf("own directory: %q", out)
+	}
+}
+
+// A connection the forwarder closes without a byte is a reset to the tool
+// (a target given up); one it answers ends as usual.
+func TestRelayPassesAResetOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.sock")
+	up, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	go func() {
+		for i := 0; ; i++ {
+			c, err := up.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Read(make([]byte, 64))
+			if i > 0 {
+				_, _ = io.WriteString(c, "ok")
+			}
+			_ = c.Close()
+		}
+	}()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go relayStreams(ln, path)
+	for i, want := range []string{"", "ok"} {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(c, "GET")
+		b, err := io.ReadAll(c)
+		_ = c.Close()
+		if string(b) != want || (i == 0) != errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("connection %d: %q, %v", i, b, err)
+		}
 	}
 }
