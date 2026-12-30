@@ -164,10 +164,11 @@ func TestIdleBoundIsSilenceOnly(t *testing.T) {
 	defer c.Close()
 	_, _ = fmt.Fprintf(c, "CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: x\r\n\r\n", port)
 	br := bufio.NewReader(c)
-	if _, err := br.ReadString('\n'); err != nil {
-		t.Fatal(err)
+	for line := ""; line != "\r\n"; { // the answer to the CONNECT, to its blank line
+		if line, err = br.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, _ = br.ReadString('\n') // the blank line
 	_, _ = io.WriteString(c, "go\n")
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	got, _ := io.ReadAll(br)

@@ -110,6 +110,10 @@ func (h *Host) startEgress(ctx context.Context, be executor.Backend, p *prepared
 		// tool's own flags hold, is in docs/host-budget.md.
 		limits.PerHostRate = math.Min(ceiling, float64(p.budget.RPS))
 		limits.PerHostConns = p.budget.Inflight
+		// The tool's request timeout runs while its connection waits here:
+		// the wait ends first, so a tool never counts it as the host's.
+		limits.Patience = p.budget.Pacing().RequestTimeout
+		limits.WaitMax = limits.Patience * 8 / 10
 	}
 	e := &taskEgress{dir: dir, proxy: filepath.Join(dir, "proxy.sock"), dns: filepath.Join(dir, "dns.sock"),
 		fw: egress.New(scope, limits), passive: p.m.Permissions.Network == tool.NetVendor}

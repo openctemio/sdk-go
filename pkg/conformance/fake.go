@@ -587,11 +587,14 @@ func (f *FakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	seq, fault, future := f.seq, f.fault, f.FutureFields
 	f.mu.Unlock()
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK, future: future}
-	defer func() {
+	// Recorded before the client can learn the outcome: an answer leaves when
+	// serve returns, a dropped connection when it is closed.
+	record := sync.OnceFunc(func() {
 		f.mu.Lock()
 		f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: body, Status: rec.status})
 		f.mu.Unlock()
-	}()
+	})
+	defer record()
 
 	if fault != nil {
 		if a := fault(r, seq); a != nil {
@@ -600,6 +603,7 @@ func (f *FakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 					f.route(httptest.NewRecorder(), r, body)
 				}
 				rec.status = 0
+				record()
 				if hj, ok := w.(http.Hijacker); ok {
 					if conn, _, err := hj.Hijack(); err == nil {
 						if tc, ok := conn.(*net.TCPConn); ok {

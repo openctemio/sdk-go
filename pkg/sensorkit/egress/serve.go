@@ -124,9 +124,22 @@ func (f *Forwarder) dialFor(ctx context.Context, c net.Conn, br *bufio.Reader, p
 	return up, rec, err
 }
 
+// connectEstablished answers a CONNECT. RFC 9110 (9.3.6) gives a 2xx answer
+// to CONNECT no body and no Content-Length, and has clients ignore one. The
+// raw HTTP client nuclei uses for requests it must send byte for byte reads
+// it as an ordinary response instead: without a length it waited for the
+// connection to close, so it never sent its request, and the tunnel stayed
+// open and silent. A length of zero ends the answer for it and changes
+// nothing for a client that follows the RFC.
+const connectEstablished = "HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\n"
+
 func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader, lift func()) {
+	line := firstLine(br)
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if !connEnded(err) {
+			f.noteMalformed(line)
+		}
 		writeHTTPError(c, http.StatusBadRequest, "malformed proxy request")
 		return
 	}
@@ -139,11 +152,11 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		}
 		up, rec, err := f.dialFor(ctx, c, br, "connect", host, port)
 		if err != nil {
-			writeHTTPError(c, statusOf(err), err.Error())
+			refuseDial(c, err)
 			return
 		}
 		lift()
-		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		if _, err := io.WriteString(c, connectEstablished); err != nil {
 			_ = up.Close()
 			f.record(*rec)
 			return
@@ -155,13 +168,19 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		f.pipe(ctx, c, br, up, rec)
 		return
 	}
+	if req.Method == http.MethodGet && req.URL != nil && req.URL.Host == "" && req.URL.Scheme == "" && req.URL.Path == NoAnswerPath {
+		f.serveNoAnswer(c)
+		return
+	}
 	if req.URL == nil || req.URL.Host == "" || !strings.EqualFold(req.URL.Scheme, "http") {
+		f.noteMalformed(line)
 		writeHTTPError(c, http.StatusBadRequest, "only CONNECT and absolute http:// requests are proxied")
 		return
 	}
 	port := 80
 	if p := req.URL.Port(); p != "" {
 		if port, err = strconv.Atoi(p); err != nil {
+			f.noteMalformed(line)
 			writeHTTPError(c, http.StatusBadRequest, "bad port")
 			return
 		}
@@ -173,16 +192,22 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		f.serveOOB(ctx, c, req, lift)
 		return
 	}
+	path := sentPath(req)
 	if g := f.guardFor(host, port); g != nil {
 		if err := g.check(req); err != nil {
 			g.refuse(req.Host, err)
+			f.noteUndelivered(host, port, path)
 			writeRefusal(c, err, false) // one request per proxied connection
 			return
 		}
 	}
 	up, rec, err := f.dial(ctx, "http", host, port)
 	if err != nil {
-		writeHTTPError(c, statusOf(err), err.Error())
+		// After a reset, or when the tool gave up waiting, the tool knows.
+		if !errors.Is(err, adapt.ErrGivenUp) && !clientLeft(c, br) {
+			f.noteUndelivered(host, port, path)
+		}
+		refuseDial(c, err)
 		return
 	}
 	lift()
@@ -201,6 +226,9 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		_ = up.Close()
 		rec.BytesOut = out.n.Load()
 		f.record(*rec)
+		if !clientLeft(c, br) {
+			f.noteUndelivered(host, port, path)
+		}
 		writeHTTPError(c, http.StatusBadGateway, "upstream write failed")
 		return
 	}
@@ -214,12 +242,16 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 	ur := &errReader{r: up}
 	var head bytes.Buffer
 	_ = up.SetReadDeadline(time.Now().Add(f.responseHeadTimeout()))
+	answered := f.whenAbandoned(br, sent, func() { _ = up.SetReadDeadline(time.Unix(1, 0)) })
 	hr := bufio.NewReader(io.TeeReader(io.LimitReader(ur, maxHeaderBytes), &head))
-	if resp, err := http.ReadResponse(hr, req); err == nil {
+	resp, err := http.ReadResponse(hr, req)
+	answered()
+	if err == nil {
 		// What the reader already buffered is in head too, so it reaches
 		// the client unchanged. The body start is read from that buffer
 		// only: the bounded head read above is the sole read of the host.
 		status = resp.StatusCode
+		f.noteRedirect(false, host, port, path, resp)
 		f.observeResponse(pr, resp, bufferedBody(hr, resp))
 		_ = up.SetReadDeadline(time.Time{})
 	} else {
@@ -236,6 +268,22 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 	f.record(*rec)
 }
 
+// refuseDial answers a request whose connection was not made. A host or a
+// port given up for the rest of the task gets no answer: the connection is
+// reset. An answer, whatever its status, is a working host to a tool, which
+// then sends every further request here; a reset is the failure it is, and
+// the tool leaves the target alone.
+func refuseDial(c net.Conn, err error) {
+	if errors.Is(err, adapt.ErrGivenUp) {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = c.Close()
+		return
+	}
+	writeHTTPError(c, statusOf(err), err.Error())
+}
+
 func statusOf(err error) int {
 	switch {
 	case errors.Is(err, ErrRefused):
@@ -246,7 +294,23 @@ func statusOf(err error) int {
 	return http.StatusBadGateway
 }
 
+// AnswerHeader marks an answer to an http:// request that the forwarder gave
+// itself, because the target never saw the request or did not answer it. Its
+// value is AnswerRefused (the task may not send it) or AnswerFailed (it was
+// not sent, or got no answer). What a target sends passes unchanged, so a
+// target can set the header too: a tool may only take a marked answer for no
+// answer, never for a result.
+const (
+	AnswerHeader  = "X-Openctem-Egress"
+	AnswerRefused = "refused"
+	AnswerFailed  = "failed"
+)
+
 func writeHTTPError(c net.Conn, status int, msg string) {
+	mark := AnswerFailed
+	if status == http.StatusForbidden {
+		mark = AnswerRefused
+	}
 	msg = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return ' '
@@ -256,8 +320,8 @@ func writeHTTPError(c net.Conn, status int, msg string) {
 	if len(msg) > 256 {
 		msg = msg[:256]
 	}
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
-		status, http.StatusText(status), len(msg), msg)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n%s: %s\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
+		status, http.StatusText(status), AnswerHeader, mark, len(msg), msg)
 }
 
 // SOCKS5 (RFC 1928), CONNECT only, no authentication.
@@ -333,9 +397,12 @@ func (f *Forwarder) serveSOCKS5(ctx context.Context, c net.Conn, br *bufio.Reade
 	}
 	up, rec, err := f.dialFor(ctx, c, br, "socks5", host, port)
 	if err != nil {
-		if errors.Is(err, ErrRefused) {
+		switch {
+		case errors.Is(err, ErrRefused):
 			socksReply(c, repNotAllowed)
-		} else {
+		case errors.Is(err, adapt.ErrGivenUp):
+			refuseDial(c, err)
+		default:
 			socksReply(c, repUnreachable)
 		}
 		return
@@ -362,6 +429,102 @@ func containsByte(b []byte, v byte) bool {
 	return false
 }
 
+// endWithHost closes the connection to the host once the host has closed its
+// side and the tool has sent nothing more for Limits.SlotIdle: the exchange
+// is over, and a tool that keeps its own side open for longer (a raw HTTP
+// client that leaves the connection to its garbage collector does) must not
+// keep the host's slots with it. done is closed when the tool's side ended.
+func (f *Forwarder) endWithHost(up net.Conn, act *tunnelActivity, done <-chan struct{}) {
+	idle := f.limits.SlotIdle
+	if idle <= 0 || slotsOf(up) == nil {
+		return
+	}
+	for {
+		left := idle - time.Since(time.Unix(0, act.last.Load()))
+		if left <= 0 {
+			_ = up.Close()
+			return
+		}
+		t := time.NewTimer(left)
+		select {
+		case <-done:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// endWithClient ends the connection to the host once the tool has closed its
+// side and nothing has moved for Limits.Patience: the tool gave the tunnel
+// up, and it must not hold the host's slots until UpstreamIdle. A host that
+// was sent something and never said a word timed out; any other tunnel ends
+// without saying anything about the host. done is closed when the host's
+// side ended.
+func (f *Forwarder) endWithClient(up net.Conn, act *tunnelActivity, done <-chan struct{}) {
+	if f.limits.Patience <= 0 {
+		return
+	}
+	for {
+		left := f.limits.Patience - time.Since(time.Unix(0, act.last.Load()))
+		if left <= 0 {
+			if act.sent.Load() && !act.heard.Load() {
+				_ = up.SetReadDeadline(time.Unix(1, 0))
+			} else {
+				_ = up.Close()
+			}
+			return
+		}
+		t := time.NewTimer(left)
+		select {
+		case <-done:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// whenAbandoned calls cut when the client of a plain HTTP request closed its
+// side and has waited Limits.Patience since start for the host's answer. The
+// client may close only its sending side and still wait, so its end alone is
+// no reason. The returned func says that the answer arrived (or will not):
+// after it, cut is not called any more.
+func (f *Forwarder) whenAbandoned(br *bufio.Reader, start time.Time, cut func()) func() {
+	if f.limits.Patience <= 0 {
+		return func() {}
+	}
+	var mu sync.Mutex
+	over := false
+	var t *time.Timer
+	go func() {
+		// The request was read whole: anything more, and the end of the
+		// connection when this handler returns, ends the read.
+		if _, err := br.Peek(1); err == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !over {
+			t = time.AfterFunc(f.limits.Patience-time.Since(start), func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !over {
+					cut()
+				}
+			})
+		}
+	}()
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		over = true
+		if t != nil {
+			t.Stop()
+		}
+	}
+}
+
 // pipe copies both ways until either side ends, then records the bytes.
 // br holds what the client sent after its request. What the client sends
 // goes through the tunnel's meter (tunnel.go): each further request it can
@@ -370,6 +533,7 @@ func containsByte(b []byte, v byte) bool {
 func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up net.Conn, rec *Record) {
 	var out, in int64
 	pr := peerOfRecord(rec)
+	f.noteTunnel()
 	f.logRequest(reqlog.KindConnect, rec, time.Now(), nil, 0)
 	// The tunnel holds its connection slots while it is open. It is idle
 	// while it is quiet after the host's answer, and busy again with the
@@ -377,7 +541,7 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 	// may close it for its slots (hostbudget.go).
 	sl, act := slotsOf(up), &tunnelActivity{}
 	sl.attach(c)
-	act.touch(false)
+	act.last.Store(time.Now().UnixNano())
 	meter := newTunnelMeter(up, func(answered bool) error {
 		if answered {
 			// Bytes came back since the request before: the host is alive
@@ -396,14 +560,20 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 		go sl.watchIdle(act, f.limits.SlotIdle/2, func() time.Duration { return f.slotIdleFor(meter) }, stopIdle)
 	}
 	done := make(chan struct{})
+	hostDone := make(chan struct{})
 	var meterErr error
 	go func() {
 		defer close(done)
-		out, meterErr = io.Copy(meter, slotReader{r: br, act: act, resume: sl.resume})
+		out, meterErr = io.Copy(meter, slotReader{r: br, act: act, resume: func() error {
+			if err := sl.wake(ctx, pr, act); err != nil {
+				return err
+			}
+			return sl.resume()
+		}})
 		if meterErr == nil {
 			meterErr = meter.Flush()
 		}
-		if errors.Is(meterErr, errTunnelLifetime) || errors.Is(meterErr, errSlotEvicted) || errors.Is(meterErr, adapt.ErrHostUnavailable) || errors.Is(meterErr, context.Canceled) || errors.Is(meterErr, context.DeadlineExceeded) {
+		if errors.Is(meterErr, errTunnelLifetime) || errors.Is(meterErr, errSlotEvicted) || errors.Is(meterErr, ErrHostBusy) || errors.Is(meterErr, adapt.ErrHostUnavailable) || errors.Is(meterErr, context.Canceled) || errors.Is(meterErr, context.DeadlineExceeded) {
 			// The tunnel carries no further request: both sides end, before
 			// a byte of that request reached the host.
 			_ = c.Close()
@@ -412,9 +582,11 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 		}
 		meterErr = nil
 		closeWrite(up)
+		f.endWithClient(up, act, hostDone)
 	}()
 	ur := &errReader{r: up}
 	in, _ = io.Copy(c, spokeReader{r: ur, m: meter, act: act})
+	close(hostDone)
 	if ur.err != nil {
 		// The host side broke (reset, or cut on the idle bound): nothing
 		// the client sends can reach it any more, so the client side is
@@ -422,11 +594,21 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 		_ = c.Close()
 	} else {
 		closeWrite(c)
+		f.endWithHost(up, act, done)
 	}
 	<-done
-	_ = up.Close()
+	// The tunnel is over: it is closed for no other connection from here on.
+	// Closing gives the host's slots back: only once what the tunnel said
+	// about the host is counted, so the connection that waits for a slot is
+	// decided on with it.
+	evicted := sl.finish()
+	defer func() { _ = up.Close() }()
 	rec.BytesOut, rec.BytesIn = out, in
-	evicted := sl.wasEvicted()
+	if errors.Is(meterErr, ErrHostBusy) {
+		// The tunnel was silent and found no slot, or no token of the rate,
+		// in time for its first request.
+		f.busyGap(pr.host)
+	}
 	if meterErr == nil && evicted {
 		// The forwarder closed the idle tunnel for another connection to
 		// the host: how it ended says nothing about the host.

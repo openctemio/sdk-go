@@ -107,12 +107,17 @@ const (
 	// stopped early or never reached the target); Detail says what the
 	// runtime knows.
 	CodeNoVerdict VerdictCode = "no_verdict"
+	// CodeNotSent: this sensor cannot send the check at all (its network
+	// confinement has no way out for this kind of check). It says nothing
+	// about the target. A platform that does not know the code reads the
+	// item as a tool error with Detail.
+	CodeNotSent VerdictCode = "not_sent"
 )
 
 // Valid reports whether c is a known code.
 func (c VerdictCode) Valid() bool {
 	switch c {
-	case CodeTemplateNotFound, CodeExcludedByPolicy, CodeTargetUnreachable, CodeEgressRefused, CodeNoVerdict:
+	case CodeTemplateNotFound, CodeExcludedByPolicy, CodeTargetUnreachable, CodeEgressRefused, CodeNoVerdict, CodeNotSent:
 		return true
 	}
 	return false

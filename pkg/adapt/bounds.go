@@ -45,6 +45,11 @@ type TargetRateBounds struct {
 	BreakerJitter float64
 	// BreakerMaxTrips trips give a host up for the rest of the task.
 	BreakerMaxTrips int
+	// DeadPortDials dials in a row that got no answer, on a port that never
+	// accepted a connection, leave that port alone (HostRate.ReportNoAnswer);
+	// MaxDeadPorts bounds the ports remembered for it per host.
+	DeadPortDials int
+	MaxDeadPorts  int
 	// ProbeTimeout is how long a half-open probe may stay unanswered before
 	// another one is allowed.
 	ProbeTimeout time.Duration
@@ -110,6 +115,9 @@ type TargetRateBounds struct {
 //     3 trips: a host that stops answering is left alone for a while and
 //     probed once; after three trips (about 1.5 minutes of silence) it is a
 //     coverage gap for the task.
+//   - DeadPortDials 10: a scan of ports tries one port a few times, retries
+//     included; ten times in a row is a tool that keeps asking a port that is
+//     not there. MaxDeadPorts 64: far more than the ports checks ask twice.
 //   - RetryAfterMax 5m: the same cap the control client honors.
 //   - HoldMax 10s: within a tool's usual connect timeout; longer waits are
 //     refused instead of hanging the tool.
@@ -143,6 +151,8 @@ var TargetRate = TargetRateBounds{
 	BreakerOpenMax:      2 * time.Minute,
 	BreakerJitter:       0.2,
 	BreakerMaxTrips:     3,
+	DeadPortDials:       10,
+	MaxDeadPorts:        64,
 	ProbeTimeout:        30 * time.Second,
 	RetryAfterMax:       5 * time.Minute,
 	HoldMax:             10 * time.Second,

@@ -309,6 +309,7 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 		lr.N = math.MaxInt64
 		if err := g.check(req); err != nil {
 			g.refuse(req.Host, err)
+			f.noteUndelivered(g.host, g.port, sentPath(req))
 			// A request outside the scope gets a complete 403 and the
 			// connection stays open for the next request (checked the
 			// same way): a tool must not read a refusal as a broken
@@ -325,6 +326,9 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 		if n > 0 {
 			if err := f.nextRequest(ctx, sl, host); err != nil {
 				if !errors.Is(err, errSlotEvicted) {
+					if !clientLeft(c, cbr) {
+						f.noteUndelivered(g.host, g.port, sentPath(req))
+					}
 					writeHTTPStatus(cw, http.StatusServiceUnavailable, err)
 				}
 				return
@@ -339,6 +343,7 @@ func (f *Forwarder) serveGuarded(ctx context.Context, c net.Conn, br *bufio.Read
 			return
 		}
 		f.observeResponse(host, resp, bufferedBody(ubr, resp))
+		f.noteRedirect(g.tls, g.host, g.port, sentPath(req), resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			_ = resp.Body.Close()
 			return
@@ -436,8 +441,8 @@ func writeHTTPResponse(w io.Writer, status int, err error, keep bool) {
 	if keep {
 		conn = "keep-alive"
 	}
-	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nX-Openctem-Egress: refused\r\nConnection: %s\r\nContent-Length: %d\r\n\r\n%s",
-		status, http.StatusText(status), conn, len(msg), msg)
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n%s: %s\r\nConnection: %s\r\nContent-Length: %d\r\n\r\n%s",
+		status, http.StatusText(status), AnswerHeader, AnswerRefused, conn, len(msg), msg)
 }
 
 // tlsAuthority is a forwarder's own certificate authority: created on the

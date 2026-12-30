@@ -44,6 +44,10 @@ const (
 	MaxHosts = 2000
 	// MaxChecks bounds the check ids kept; ChecksTotal counts all.
 	MaxChecks = 5000
+	// MaxNotRun bounds the pairs of check and host kept in ChecksNotRun (a
+	// check without hosts counts as one);
+	// ChecksNotRunTotal counts all.
+	MaxNotRun = 2000
 	// MaxAddrs bounds the addresses kept per host.
 	MaxAddrs = 16
 	// MaxEndpoints bounds the proxy endpoint ids kept.
@@ -84,6 +88,14 @@ type Host struct {
 	ChecksTotal int `json:"checks_total,omitempty"`
 }
 
+// NotRun is a check that says nothing about the hosts named: none of its
+// requests to them was answered. Without hosts the check could not be sent at
+// all: it says nothing about any host of the job.
+type NotRun struct {
+	Check string   `json:"check"`
+	Hosts []string `json:"hosts,omitempty"`
+}
+
 // Egress says how the traffic left.
 type Egress struct {
 	Via       string   `json:"via"`
@@ -98,8 +110,16 @@ type Summary struct {
 	Egress      *Egress  `json:"egress,omitempty"`
 	Checks      []string `json:"checks,omitempty"`
 	ChecksTotal int      `json:"checks_total,omitempty"`
-	Hosts       []Host   `json:"hosts"`
-	HostsTotal  int      `json:"hosts_total"`
+	// ChecksNotRun are the checks that got no answer, by host, and those that
+	// could not be sent (no hosts). Absent: the tool does not say (an older
+	// sensor, a tool that cannot tell). Empty: every check got an answer.
+	// ChecksNotRunTotal counts the pairs of check and host, and one for a
+	// check without hosts; above what the list holds, the list was cut.
+	ChecksNotRun      []NotRun `json:"checks_not_run,omitzero"`
+	ChecksNotRunTotal int      `json:"checks_not_run_total,omitempty"`
+
+	Hosts      []Host `json:"hosts"`
+	HostsTotal int    `json:"hosts_total"`
 }
 
 type hostState struct {
@@ -116,7 +136,13 @@ type Recorder struct {
 	endpoints   map[string]bool
 	checks      map[string]bool
 	checksTotal int
-	hosts       map[string]*hostState
+	// notRun are the hosts by check; nil until a tool said which.
+	notRun      map[string]map[string]bool
+	notRunKept  int
+	notRunTotal int
+	// notSent are the checks that could not be sent at all.
+	notSent map[string]bool
+	hosts   map[string]*hostState
 	// overflow counts hosts past MaxHosts.
 	overflow map[string]bool
 	now      func() time.Time
@@ -183,6 +209,68 @@ func (r *Recorder) SetChecksTotal(n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checksTotal = max(r.checksTotal, n)
+}
+
+// AddChecksNotRun records the checks a tool sent but got no answer to, by
+// host, and those it could not send at all (without hosts: that wins over
+// hosts named before or after). Call it also with none: it says that the tool
+// can tell. total is the
+// tool's own count of pairs, when it kept fewer than it saw (0: len). A pair
+// that is not usable counts in the total only, so the reader sees that the
+// list is short.
+func (r *Recorder) AddChecksNotRun(list []NotRun, total int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.notRun == nil {
+		r.notRun, r.notSent = map[string]map[string]bool{}, map[string]bool{}
+	}
+	seen := 0
+	for _, n := range list {
+		id := strings.TrimSpace(n.Check)
+		if len(n.Hosts) == 0 {
+			seen++
+			r.addNotSent(id)
+			continue
+		}
+		for _, host := range n.Hosts {
+			seen++
+			k := Key(host)
+			if r.notSent[id] || r.notRun[id][k] {
+				continue
+			}
+			r.notRunTotal++
+			if !checkID(id) || k == "" || r.notRunKept >= MaxNotRun {
+				continue
+			}
+			if r.notRun[id] == nil {
+				r.notRun[id] = map[string]bool{}
+			}
+			r.notRun[id][k] = true
+			r.notRunKept++
+		}
+	}
+	r.notRunTotal += max(0, total-seen)
+}
+
+// addNotSent records a check that could not be sent, in place of the hosts
+// recorded for it.
+func (r *Recorder) addNotSent(id string) {
+	if r.notSent[id] {
+		return
+	}
+	r.notRunTotal++
+	if had := len(r.notRun[id]); had > 0 {
+		r.notRunTotal, r.notRunKept = r.notRunTotal-had, r.notRunKept-had
+		delete(r.notRun, id)
+	}
+	if !checkID(id) || r.notRunKept >= MaxNotRun {
+		return
+	}
+	r.notSent[id] = true
+	r.notRunKept++
 }
 
 // Connection records one connection opened toward host (at addr, through
@@ -283,7 +371,7 @@ func (r *Recorder) Empty() bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.hosts) == 0 && len(r.overflow) == 0 && r.checksTotal == 0
+	return len(r.hosts) == 0 && len(r.overflow) == 0 && r.checksTotal == 0 && r.notRunTotal == 0
 }
 
 // Summary is what the recorder collected, hosts ordered by name.
@@ -307,6 +395,21 @@ func (r *Recorder) Summary() Summary {
 	}
 	sort.Strings(s.Checks)
 	s.ChecksTotal = r.checksTotal
+	if r.notRun != nil {
+		s.ChecksNotRun, s.ChecksNotRunTotal = make([]NotRun, 0, len(r.notRun)+len(r.notSent)), r.notRunTotal
+		for id := range r.notSent {
+			s.ChecksNotRun = append(s.ChecksNotRun, NotRun{Check: id})
+		}
+		for id, hosts := range r.notRun {
+			n := NotRun{Check: id}
+			for h := range hosts {
+				n.Hosts = append(n.Hosts, h)
+			}
+			sort.Strings(n.Hosts)
+			s.ChecksNotRun = append(s.ChecksNotRun, n)
+		}
+		sort.Slice(s.ChecksNotRun, func(i, j int) bool { return s.ChecksNotRun[i].Check < s.ChecksNotRun[j].Check })
+	}
 	for _, h := range r.hosts {
 		out := h.Host
 		for a := range h.addrs {

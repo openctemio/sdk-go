@@ -279,7 +279,15 @@ func relayStreams(ln net.Listener, path string) {
 			defer up.Close()
 			done := make(chan struct{})
 			go func() { _, _ = io.Copy(up, c); halfClose(up); close(done) }()
-			_, _ = io.Copy(c, up)
+			if n, _ := io.Copy(c, up); n == 0 {
+				// The forwarder closed without a byte: it reset the
+				// connection (a target given up), which a unix socket
+				// cannot say. The tool gets the reset.
+				if tc, ok := c.(*net.TCPConn); ok {
+					_ = tc.SetLinger(0)
+				}
+				return
+			}
 			halfClose(c)
 			<-done
 		}()
