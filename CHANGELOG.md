@@ -8,6 +8,44 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.57.0 — 2026-12-30
+
+### Added: a job's run log can say which checks got no answer or could not be sent
+
+- `runlog.Recorder.AddChecksNotRun` records the checks a tool sent but got no answer to, by host, and the checks it could not send at all (no hosts). The run log carries them as `checks_not_run` (at most 2,000 entries) and `checks_not_run_total`. An empty list means every check got an answer; no list means the tool does not say, as before. A receiver that does not know the members ignores them.
+- `tool.CodeNotSent` (`not_sent`) says that a finding could not be re-checked because the sensor cannot send the check.
+- A page with which the task's forwarder itself answers an `http://` request (403, 502, 503) carries `X-Openctem-Egress: refused` or `failed` (`egress.AnswerHeader`), so a tool can tell it from the target's answer.
+- The forwarder remembers which requests of the task it refused or could not deliver, by host, port and a keyed hash of the path and of the query (never these themselves, a header or a body; the key is random for each task), and which redirects led there. A tool's wrapper asks it at the end of a run with `egress.AskNoAnswer`. The list is bounded; a host with more is named with a count.
+- New coverage-gap reason `checks_unanswered` (`adapt.GapChecksUnanswered`): more checks got no answer from a host than the run log lists.
+
+### Changed: CTIS 2.0.6
+
+- The SDK now builds on CTIS 2.0.6 and `pkg/ctis` re-exports its new identifiers, among them secret line snippets and the `io.openctem` source scope. See the CTIS changelog for what changes in importer output.
+- aws-sdk-go-v2 is at 1.51.2.
+
+### Fixed: a shared sensor that starts before its token is registered no longer waits 15 minutes
+
+- An installer can start the bundled sensor before it has registered the sensor's enrollment token with the platform. The platform refused the token, and the sensor waited 15 minutes before it tried again.
+- After the first refusal the sensor now tries again after 15 to 30 seconds, and once more after 2.5 to 4 minutes. Only then does it wait 15 minutes, doubling up to 6 hours, as before. A restart does not start the short waits again.
+- This is for the enrollment token of a shared sensor (`SENSOR_INSTANCE_ENROLLMENT_TOKEN`) while the sensor has no identity. Everything else that stops pairing, a refused organization token included, waits as before.
+
+### Fixed: the control stream is no longer cut by the sensor's own transport check
+
+- A sensor on the HTTPS binding negotiates the transport again from time to time (every 5 to 10 minutes while the platform offers no gRPC). When the answer was the same as before, it still replaced its clients and closed the control stream. It now keeps both, keeps the binding's start time, and writes no `transport:` line.
+- A changed answer still replaces them, and so does the negotiation that follows repeated failures on the binding. Nothing to configure.
+
+### Fixed: a scan no longer gives up on a healthy host because of its own limits, and raw HTTP checks are sent
+
+- **Some checks that use raw HTTP did not send their requests through a confined sensor; they do now.** The task forwarder's answer to CONNECT had no length, and the raw HTTP client of a scan tool waited for its end. The answer now carries `Content-Length: 0`, which clients that follow RFC 9110 ignore. Scan again after the update to run these checks. They count against the host's rate and its requests in flight like any other request.
+- **A tunnel on which the tool has sent nothing no longer holds a request slot.** It gives its slot back after one second and takes one again, with a token of the host's rate, before its first byte leaves. Before, a few such tunnels kept every request to a host waiting until the tool timed out, and the tool then gave the host up. `egress.Limits.SilentConns` bounds these tunnels (default: twice `PerHostConns`), so the connections open to a host are at most three times its requests in flight.
+- **The wait for a slot and for the rate ends before the tool's own request timeout** (`egress.Limits.WaitMax`; the tool host sets it to 80 % of the level's request timeout). The connection is refused and the host is a coverage gap `slots_full`; the tool no longer counts the wait as a failure of the host.
+- **A tunnel whose host has closed its side ends one second after the last byte**, so it no longer holds a slot until the tool closes its own side. Everything the host sent is still delivered.
+- The requests per second and the requests in flight to a host are unchanged.
+- **A target that never answers is given up port by port.** After ten dials in a row without an answer to a port that never accepted a connection, that port is left alone, with one dial after each pause (15 seconds, up to 2 minutes). Other ports of the host are scanned as before. A host with such a port is a coverage gap, also when its other ports answered, so a finding on that port stays open.
+- **A host or port given up for the task gets a reset instead of a 503**, also through the sandbox's relay, so the tool leaves it alone instead of sending every remaining request.
+- **A request the tool gave up frees its slot at once** (`egress.Limits.Patience`), and the host's silence counts. Before, the slot stayed taken for two minutes.
+- **The recheck of a host a tool gave up no longer takes the forwarder's own reset for the host's** (`tlsprobe`): a connection the proxy ends without an answer says nothing about the target.
+
 ## v0.56.0 — 2026-12-24
 
 ### Added: a sensor reports its own health to a local file
