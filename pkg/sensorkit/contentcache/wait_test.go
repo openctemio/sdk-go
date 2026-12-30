@@ -178,6 +178,93 @@ func TestSyncWaitsAreBoundedForAllPacksTogether(t *testing.T) {
 	}
 }
 
+// The list of wanted packs carries the revoked ones. A platform that refuses
+// every content request delays it by at most requestWaits in each sync, and
+// a list that was received is applied before any wait for a pack.
+func TestRevocationsDoNotWaitForPacks(t *testing.T) {
+	f, p, clk := newFixture(t), newPlatform(t), &clock{}
+	var refuseList, refusePacks atomic.Bool
+	limited(p, func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/desired") {
+			return refuseList.Load()
+		}
+		return refusePacks.Load()
+	}, "10")
+	fetch := p.fetcher()
+	c := openWith(t, f, fetch)
+	old := p.publish(t, f, map[string]string{"a.yaml": "old"})
+	if _, err := c.Install(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The state of the revoked pack at each wait.
+	var heldAtWait []bool
+	var usable []error
+	fetch.sleep = func(ctx context.Context, d time.Duration) error {
+		_, held := c.Path(old.Digest)
+		_, release, err := c.Acquire(old.Digest)
+		if err == nil {
+			release()
+		}
+		clk.mu.Lock()
+		heldAtWait, usable = append(heldAtWait, held), append(usable, err)
+		clk.mu.Unlock()
+		return clk.sleep(ctx, d)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wake := make(chan struct{}, 1)
+	type result struct {
+		rep SyncReport
+		err error
+	}
+	done := make(chan result, 1)
+	go c.Prefetch(ctx, fetch, time.Hour, wake, func(r SyncReport, err error) { done <- result{r, err} })
+	syncOnce := func() result {
+		t.Helper()
+		clk.mu.Lock()
+		clk.waits, heldAtWait, usable = nil, nil, nil
+		clk.mu.Unlock()
+		wake <- struct{}{}
+		select {
+		case r := <-done:
+			return r
+		case <-time.After(30 * time.Second):
+			t.Fatal("no sync")
+			return result{}
+		}
+	}
+
+	next := p.publish(t, f, map[string]string{"a.yaml": "new"})
+	p.mu.Lock()
+	p.desired = DesiredState{Packs: []Pack{next}, Revoked: []string{old.Digest}}
+	p.mu.Unlock()
+	refuseList.Store(true)
+	refusePacks.Store(true)
+	for range 3 {
+		if r := syncOnce(); r.err == nil {
+			t.Fatal("a refused list gave a sync")
+		}
+		if clk.total() == 0 || clk.total() > requestWaits {
+			t.Fatalf("one sync waited %s for the list, at most %s wanted", clk.total(), requestWaits)
+		}
+	}
+
+	refuseList.Store(false)
+	r := syncOnce()
+	if r.err != nil || len(r.rep.Failed) != 1 || len(r.rep.Removed) != 1 {
+		t.Fatalf("report %+v, %v", r.rep, r.err)
+	}
+	if len(heldAtWait) == 0 {
+		t.Fatal("no wait for the refused pack")
+	}
+	for i := range heldAtWait {
+		if heldAtWait[i] || !errors.Is(usable[i], ErrRevoked) {
+			t.Fatalf("at wait %d the revoked pack was held %v, use %v", i, heldAtWait[i], usable[i])
+		}
+	}
+}
+
 // The end of the task, or of the sensor, ends a wait at once.
 func TestWaitEndsWithTheContext(t *testing.T) {
 	p := newPlatform(t)
