@@ -44,6 +44,9 @@ const (
 	MaxHosts = 2000
 	// MaxChecks bounds the check ids kept; ChecksTotal counts all.
 	MaxChecks = 5000
+	// MaxNotRun bounds the pairs of check and host kept in ChecksNotRun;
+	// ChecksNotRunTotal counts all.
+	MaxNotRun = 2000
 	// MaxAddrs bounds the addresses kept per host.
 	MaxAddrs = 16
 	// MaxEndpoints bounds the proxy endpoint ids kept.
@@ -84,6 +87,13 @@ type Host struct {
 	ChecksTotal int `json:"checks_total,omitempty"`
 }
 
+// NotRun is a check no request of which was answered on the hosts named: it
+// says nothing about them.
+type NotRun struct {
+	Check string   `json:"check"`
+	Hosts []string `json:"hosts"`
+}
+
 // Egress says how the traffic left.
 type Egress struct {
 	Via       string   `json:"via"`
@@ -98,8 +108,15 @@ type Summary struct {
 	Egress      *Egress  `json:"egress,omitempty"`
 	Checks      []string `json:"checks,omitempty"`
 	ChecksTotal int      `json:"checks_total,omitempty"`
-	Hosts       []Host   `json:"hosts"`
-	HostsTotal  int      `json:"hosts_total"`
+	// ChecksNotRun are the checks that got no answer, by host. Absent: the
+	// tool does not say (an older sensor, a tool that cannot tell). Empty:
+	// every check got one. ChecksNotRunTotal counts the pairs of check and
+	// host; above what the list holds, the list was cut.
+	ChecksNotRun      []NotRun `json:"checks_not_run,omitzero"`
+	ChecksNotRunTotal int      `json:"checks_not_run_total,omitempty"`
+
+	Hosts      []Host `json:"hosts"`
+	HostsTotal int    `json:"hosts_total"`
 }
 
 type hostState struct {
@@ -116,6 +133,10 @@ type Recorder struct {
 	endpoints   map[string]bool
 	checks      map[string]bool
 	checksTotal int
+	// notRun are the hosts by check; nil until a tool said which.
+	notRun      map[string]map[string]bool
+	notRunKept  int
+	notRunTotal int
 	hosts       map[string]*hostState
 	// overflow counts hosts past MaxHosts.
 	overflow map[string]bool
@@ -183,6 +204,43 @@ func (r *Recorder) SetChecksTotal(n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checksTotal = max(r.checksTotal, n)
+}
+
+// AddChecksNotRun records the checks a tool sent but got no answer to, by
+// host. Call it also with none: it says that the tool can tell. total is the
+// tool's own count of pairs, when it kept fewer than it saw (0: len). A pair
+// that is not usable counts in the total only, so the reader sees that the
+// list is short.
+func (r *Recorder) AddChecksNotRun(list []NotRun, total int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.notRun == nil {
+		r.notRun = map[string]map[string]bool{}
+	}
+	seen := 0
+	for _, n := range list {
+		id := strings.TrimSpace(n.Check)
+		for _, host := range n.Hosts {
+			seen++
+			k := Key(host)
+			if r.notRun[id][k] {
+				continue
+			}
+			r.notRunTotal++
+			if !checkID(id) || k == "" || r.notRunKept >= MaxNotRun {
+				continue
+			}
+			if r.notRun[id] == nil {
+				r.notRun[id] = map[string]bool{}
+			}
+			r.notRun[id][k] = true
+			r.notRunKept++
+		}
+	}
+	r.notRunTotal += max(0, total-seen)
 }
 
 // Connection records one connection opened toward host (at addr, through
@@ -283,7 +341,7 @@ func (r *Recorder) Empty() bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.hosts) == 0 && len(r.overflow) == 0 && r.checksTotal == 0
+	return len(r.hosts) == 0 && len(r.overflow) == 0 && r.checksTotal == 0 && r.notRunTotal == 0
 }
 
 // Summary is what the recorder collected, hosts ordered by name.
@@ -307,6 +365,18 @@ func (r *Recorder) Summary() Summary {
 	}
 	sort.Strings(s.Checks)
 	s.ChecksTotal = r.checksTotal
+	if r.notRun != nil {
+		s.ChecksNotRun, s.ChecksNotRunTotal = make([]NotRun, 0, len(r.notRun)), r.notRunTotal
+		for id, hosts := range r.notRun {
+			n := NotRun{Check: id}
+			for h := range hosts {
+				n.Hosts = append(n.Hosts, h)
+			}
+			sort.Strings(n.Hosts)
+			s.ChecksNotRun = append(s.ChecksNotRun, n)
+		}
+		sort.Slice(s.ChecksNotRun, func(i, j int) bool { return s.ChecksNotRun[i].Check < s.ChecksNotRun[j].Check })
+	}
 	for _, h := range r.hosts {
 		out := h.Host
 		for a := range h.addrs {
