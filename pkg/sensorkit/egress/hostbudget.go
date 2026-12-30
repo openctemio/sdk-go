@@ -263,6 +263,14 @@ type connSlots struct {
 	// silent: the tunnel gave its slots back because the tool has sent
 	// nothing on it (hush).
 	silent bool
+	// late: the tool sent nothing for Limits.SlotIdle, so the token the
+	// connection took when it was opened no longer covers its first request
+	// (wake). It is set with silent, and alone when the silent bound was
+	// full and the tunnel kept its slots.
+	late bool
+	// waking: the tool has sent its first bytes and they wait in wake: the
+	// tunnel is neither idle nor pending, whatever the host sends.
+	waking bool
 }
 
 // hush gives the slots of a tunnel the tool has sent nothing on back, while
@@ -276,11 +284,15 @@ func (s *connSlots) hush(quiet func() bool) bool {
 	}
 	limit := s.f.limits.SilentConns
 	s.f.hostMu.Lock()
-	if s.silent || s.parked || s.evicted || s.done || !quiet() ||
-		(s.hostPool != nil && s.hostPool.silent >= limit) || (s.addrPool != nil && s.addrPool.silent >= limit) {
+	if s.silent || s.parked || s.evicted || s.done || !quiet() {
 		silent := s.silent
 		s.f.hostMu.Unlock()
 		return silent
+	}
+	s.late = true
+	if (s.hostPool != nil && s.hostPool.silent >= limit) || (s.addrPool != nil && s.addrPool.silent >= limit) {
+		s.f.hostMu.Unlock()
+		return false
 	}
 	s.setPendingLocked(false)
 	s.setSilentLocked(true)
@@ -311,37 +323,60 @@ func (s *connSlots) setSilentLocked(v bool) {
 	}
 }
 
-// wake takes slots again for a silent tunnel whose tool now sends: the
-// bytes are passed on only with them, so the requests in flight stay
-// within the slots. It waits as a new connection does and fails with
-// ErrHostBusy. It is called by the one goroutine that reads the tool's
-// side.
-func (s *connSlots) wake(ctx context.Context) error {
+// wake takes slots again for a silent tunnel whose tool now sends, then a
+// token of the host's rate and of its address's: the bytes are passed on
+// only with them, so the requests in flight stay within the slots, and
+// tunnels that were opened long ago and speak together do so at the rate.
+// One that kept its slots, the silent bound being full, takes the token.
+// It waits as a new connection does and fails with ErrHostBusy, or with
+// adapt.ErrHostUnavailable when the host is backed off; it holds no slot
+// then. It is called by the one goroutine that reads the tool's side.
+func (s *connSlots) wake(ctx context.Context, p peer, act *tunnelActivity) error {
 	if s == nil {
 		return nil
 	}
 	f := s.f
 	f.hostMu.Lock()
-	silent := s.silent
-	f.hostMu.Unlock()
-	if !silent {
+	silent, late := s.silent, s.late
+	if !late || s.evicted || s.done {
+		f.hostMu.Unlock()
 		return nil
 	}
+	s.waking = true
+	s.setPendingLocked(false)
+	s.unparkLocked()
+	f.hostMu.Unlock()
 	ctx, cancel := f.boundWait(ctx)
 	defer cancel()
 	relHost, relAddr := func() {}, func() {}
 	var err error
-	if s.hostPool != nil {
+	if silent && s.hostPool != nil {
 		if relHost, err = f.slotOf(ctx, s.hostPool); err != nil {
 			return wakeErr(ctx, err)
 		}
 	}
-	if s.addrPool != nil {
+	if silent && s.addrPool != nil {
 		if relAddr, err = f.slotOf(ctx, s.addrPool); err != nil {
 			relHost()
 			return wakeErr(ctx, err)
 		}
 	}
+	err = f.hostRate.Acquire(ctx, p.host)
+	if err == nil && p.addr != "" {
+		err = f.hostRate.AcquireAddr(ctx, p.addr)
+	}
+	if err != nil {
+		relAddr()
+		relHost()
+		if f.waitedTooLong(ctx, err) {
+			return ErrHostBusy
+		}
+		return err
+	}
+	// The tool's bytes are the tunnel's last again: a greeting that arrived
+	// during the wait must not make it look idle, and closed for another
+	// connection, before they leave.
+	act.touch(false)
 	f.hostMu.Lock()
 	if s.done {
 		// The tunnel ended while it waited.
@@ -350,8 +385,11 @@ func (s *connSlots) wake(ctx context.Context) error {
 		relHost()
 		return nil
 	}
-	s.setSilentLocked(false)
-	s.relHost, s.relAddr = relHost, relAddr
+	s.late, s.waking = false, false
+	if silent {
+		s.setSilentLocked(false)
+		s.relHost, s.relAddr = relHost, relAddr
+	}
 	f.hostMu.Unlock()
 	return nil
 }
@@ -418,13 +456,14 @@ func (s *connSlots) setPendingLocked(p bool) {
 }
 
 // pend marks the connection a pending unsure tunnel while quiet (evaluated
-// with the lock held) says so and it is neither idle nor closed.
+// with the lock held) says so and it is neither idle nor closed. A silent
+// tunnel holds no slot a connection could wait for.
 func (s *connSlots) pend(quiet func() bool) {
 	if s == nil || (s.hostPool == nil && s.addrPool == nil) {
 		return
 	}
 	s.f.hostMu.Lock()
-	s.setPendingLocked(!s.parked && !s.evicted && !s.done && quiet())
+	s.setPendingLocked(!s.parked && !s.silent && !s.waking && !s.evicted && !s.done && quiet())
 	s.f.hostMu.Unlock()
 }
 
@@ -437,7 +476,7 @@ func (s *connSlots) park(idle func() bool) {
 	}
 	f := s.f
 	f.hostMu.Lock()
-	if s.parked || s.silent || s.evicted || s.done || (idle != nil && !idle()) {
+	if s.parked || s.silent || s.waking || s.evicted || s.done || (idle != nil && !idle()) {
 		f.hostMu.Unlock()
 		return
 	}

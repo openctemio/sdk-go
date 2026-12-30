@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openctemio/sdk-go/pkg/adapt"
 )
 
 // silentTunnel asks the forwarder for a tunnel to target (host:port) and
@@ -399,4 +402,208 @@ func TestAHalfClosedTunnelStillDeliversTheAnswer(t *testing.T) {
 		t.Fatalf("the ended tunnel kept its slot: %v", err)
 	}
 	release()
+}
+
+// SECURITY: silent tunnels are no way around the rate either. The silent
+// bound and the slots are filled with tunnels, time passes, and all speak at
+// once: their requests reach the host at its rate, not in one burst on the
+// tokens the tunnels took when they were opened.
+func TestSilentTunnelsSpeakAtTheHostsRate(t *testing.T) {
+	const slots, rps = 8, 8
+	const tunnels = slots + DefaultSilentFactor*slots
+	m := newMeter(t, false)
+	scope := Scope{Names: map[string][]netip.Addr{"a.example.com": {addr("127.0.0.1")}}}
+	f := New(scope, Limits{Rate: 1000, PerHostRate: rps, PerHostConns: slots, SlotIdle: 40 * time.Millisecond})
+	proxy := serve(t, f)
+	target := fmt.Sprintf("a.example.com:%d", m.port())
+	var open []net.Conn
+	for i := range tunnels {
+		c, err := silentTunnel(proxy, target, 10*time.Second)
+		if err != nil {
+			t.Fatalf("tunnel %d: %v", i, err)
+		}
+		defer c.Close()
+		open = append(open, c)
+	}
+	time.Sleep(time.Second)
+	var wg sync.WaitGroup
+	for _, c := range open {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+			_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: a.example.com\r\nConnection: close\r\n\r\n")
+			_, _ = io.Copy(io.Discard, c)
+		}()
+	}
+	wg.Wait()
+	total, peak, _, _, maxIn := m.counts(time.Time{})
+	t.Logf("MEASURED %d requests, at most %d in one second at %d a second, at most %d in flight", total, peak, rps, maxIn)
+	if total != tunnels {
+		t.Errorf("%d of %d requests reached the host", total, tunnels)
+	}
+	if overBudget(peak, rps) {
+		t.Errorf("%d requests in one second, the budget is %d", peak, rps)
+	}
+}
+
+// SECURITY: a host whose breaker opened while a tunnel was silent gets
+// nothing of what the tool then sends on it, and the slots the tunnel took
+// for that are free again.
+func TestASilentTunnelStopsAtAnOpenBreaker(t *testing.T) {
+	m := newMeter(t, false)
+	f, proxy := slotForwarderDial(t, 1, time.Second, 40*time.Millisecond, nil, "a.example.com")
+	c, err := silentTunnel(proxy, fmt.Sprintf("a.example.com:%d", m.port()), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(150 * time.Millisecond)
+	for range 5 {
+		f.hostRate.Report("a.example.com", adapt.Event{Signal: adapt.Failed, Reason: adapt.ReasonTimeout})
+	}
+	if err := f.hostRate.Acquire(t.Context(), "a.example.com"); !errors.Is(err, adapt.ErrHostUnavailable) {
+		t.Fatalf("the breaker is not open: %v", err)
+	}
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: a.example.com\r\nConnection: close\r\n\r\n")
+	if b, _ := io.ReadAll(c); len(b) != 0 {
+		t.Errorf("the tunnel was answered: %q", b)
+	}
+	if total, _, _, _, _ := m.counts(time.Time{}); total != 0 {
+		t.Errorf("%d requests reached a host whose breaker is open", total)
+	}
+	for _, key := range []string{"a.example.com", "127.0.0.1"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		release, _, err := f.hostSlot(ctx, key)
+		cancel()
+		if err != nil {
+			t.Fatalf("the slot of %s was not given back: %v", key, err)
+		}
+		release()
+	}
+}
+
+// A host may greet while the tunnel waits for its slot. The tunnel holds
+// none then, so no other connection waits for it as for an unsure tunnel
+// (slotPool.pending), and what the tool sent leaves once it has one.
+func TestAGreetingWhileASilentTunnelWaits(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	greet, got := make(chan struct{}), make(chan string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		<-greet
+		_, _ = io.WriteString(c, "220 ready\r\n")
+		b := make([]byte, 64)
+		n, _ := c.Read(b)
+		got <- string(b[:n])
+	}()
+	f, proxy := slotForwarderUnsure(t, 1, 3*time.Second, 40*time.Millisecond, 80*time.Millisecond, nil, "a.example.com")
+	c, err := silentTunnel(proxy, fmt.Sprintf("a.example.com:%d", ln.Addr().(*net.TCPAddr).Port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(150 * time.Millisecond)
+	release, pool, err := f.hostSlot(t.Context(), "a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(c, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(greet)
+	time.Sleep(300 * time.Millisecond)
+	f.hostMu.Lock()
+	pending := pool.pending
+	f.hostMu.Unlock()
+	if pending != 0 {
+		t.Errorf("a tunnel without a slot counts as pending (%d)", pending)
+	}
+	release()
+	select {
+	case s := <-got:
+		if s != "hello" {
+			t.Fatalf("the host got %q: the tunnel was closed before its first byte", s)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the tunnel's bytes never left")
+	}
+}
+
+// The same greeting must not make the tunnel look idle once it has its
+// slots: it would be closed for a waiting connection before its first byte
+// left, and the request would be lost without a gap.
+func TestAWokenTunnelIsNotIdle(t *testing.T) {
+	f := New(Scope{}, Limits{Rate: 1000, PerHostRate: 1000, PerHostConns: 1, SlotIdle: 40 * time.Millisecond})
+	release, pool, err := f.hostSlot(t.Context(), "a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &connSlots{f: f, hostPool: pool, relHost: release, relAddr: func() {}}
+	defer s.drop()
+	if !s.hush(func() bool { return true }) {
+		t.Fatal("the tunnel is not silent")
+	}
+	act := &tunnelActivity{}
+	act.touch(false)
+	act.touch(true) // the greeting, a while ago
+	time.Sleep(60 * time.Millisecond)
+	if err := s.wake(t.Context(), peerOf("a.example.com", ""), act); err != nil {
+		t.Fatal(err)
+	}
+	s.park(func() bool { return act.quiet(f.limits.SlotIdle) })
+	if s.parked || s.evicted {
+		t.Fatal("the tunnel counts as idle before the tool's bytes left")
+	}
+}
+
+// Nor while it waits for the rate: a tunnel that kept its slots (the silent
+// bound is full) and whose host greets during that wait is neither closed
+// for a waiting connection nor waited for as an unsure one.
+func TestATunnelThatWaitsForTheRateIsNotIdle(t *testing.T) {
+	f := New(Scope{}, Limits{Rate: 1000, PerHostRate: 1, PerHostConns: 1, SilentConns: -1, SlotIdle: 40 * time.Millisecond})
+	release, pool, err := f.hostSlot(t.Context(), "a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &connSlots{f: f, hostPool: pool, relHost: release, relAddr: func() {}}
+	defer s.drop()
+	if s.hush(func() bool { return true }) {
+		t.Fatal("the tunnel gave its slot back past the silent bound")
+	}
+	if err := f.hostRate.Acquire(t.Context(), "a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	act := &tunnelActivity{}
+	act.touch(false)
+	begin := time.Now()
+	woke := make(chan error, 1)
+	go func() { woke <- s.wake(t.Context(), peerOf("a.example.com", ""), act) }()
+	time.Sleep(50 * time.Millisecond)
+	act.touch(true) // the greeting
+	time.Sleep(100 * time.Millisecond)
+	s.pend(func() bool { return act.quiet(f.limits.SlotIdle) })
+	s.park(func() bool { return act.quiet(f.limits.SlotIdle) })
+	f.hostMu.Lock()
+	parked, pending := s.parked, s.pending
+	f.hostMu.Unlock()
+	if parked || pending {
+		t.Errorf("idle %v, pending %v while its bytes wait for the rate", parked, pending)
+	}
+	if err := <-woke; err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(begin); waited < 500*time.Millisecond {
+		t.Errorf("the first bytes left after %s, without a token of the rate", waited)
+	}
 }

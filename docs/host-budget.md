@@ -123,10 +123,13 @@ number**: 24 at Standard, 6 at Gentle.
 - a **silent tunnel**, one on which the tool has sent nothing for one second (`Limits.SlotIdle`), gives
   its slots back: a tool that waits for a service's greeting (a check of a mail server or a database that
   is tried on a web port too) holds it for as long as it waits, and requests would wait behind it. It
-  stays open, and before the tool's first byte on it is passed on it **takes slots again**, waiting for
-  them like a new connection. When none comes free in time the tunnel is closed, nothing of what the tool
-  sent reaches the host, and the host is a coverage gap `slots_full`. Past the bound for silent tunnels a
-  further one keeps its slots, so a host that never speaks holds its own slots and no more;
+  stays open, and before the tool's first byte on it is passed on it **takes slots again, and a token of
+  the host's and of the address's rate**, waiting for them like a new connection: tunnels that were opened
+  long ago and speak together do so at the rate. When it does not get them in time the tunnel is closed,
+  nothing of what the tool sent reaches the host, and the host is a coverage gap `slots_full`; a host whose
+  breaker is open gets nothing either. Past the bound for silent tunnels a
+  further one keeps its slots, so a host that never speaks holds its own slots and no more; it still takes
+  a token of the rate before its first byte;
 - a tunnel whose **host has closed its side** ends one second after the last byte. A tool that leaves its
   own side open for longer keeps no slot with it. Everything the host sent is still delivered;
 

@@ -435,7 +435,7 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 	go func() {
 		defer close(done)
 		out, meterErr = io.Copy(meter, slotReader{r: br, act: act, resume: func() error {
-			if err := sl.wake(ctx); err != nil {
+			if err := sl.wake(ctx, pr, act); err != nil {
 				return err
 			}
 			return sl.resume()
@@ -469,7 +469,8 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 	rec.BytesOut, rec.BytesIn = out, in
 	evicted := sl.wasEvicted()
 	if errors.Is(meterErr, ErrHostBusy) {
-		// The tunnel was silent and found no slot for its first request.
+		// The tunnel was silent and found no slot, or no token of the rate,
+		// in time for its first request.
 		f.busyGap(pr.host)
 	}
 	if meterErr == nil && evicted {
