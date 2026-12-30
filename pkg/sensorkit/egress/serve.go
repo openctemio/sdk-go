@@ -164,6 +164,10 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		f.pipe(ctx, c, br, up, rec)
 		return
 	}
+	if req.Method == http.MethodGet && req.URL != nil && req.URL.Host == "" && req.URL.Scheme == "" && req.URL.Path == NoAnswerPath {
+		f.serveNoAnswer(c)
+		return
+	}
 	if req.URL == nil || req.URL.Host == "" || !strings.EqualFold(req.URL.Scheme, "http") {
 		writeHTTPError(c, http.StatusBadRequest, "only CONNECT and absolute http:// requests are proxied")
 		return
@@ -182,6 +186,7 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		f.serveOOB(ctx, c, req, lift)
 		return
 	}
+	f.askedPlain(host, port, false)
 	if g := f.guardFor(host, port); g != nil {
 		if err := g.check(req); err != nil {
 			g.refuse(req.Host, err)
@@ -239,6 +244,9 @@ func (f *Forwarder) serveHTTP(ctx context.Context, c net.Conn, br *bufio.Reader,
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			_ = up.SetReadDeadline(time.Time{})
 		}
+	}
+	if head.Len() > 0 {
+		f.askedPlain(host, port, true)
 	}
 	n, _ := c.Write(head.Bytes())
 	rest, _ := io.Copy(c, ur)
