@@ -30,6 +30,22 @@ const (
 	holdMax = 6 * time.Hour
 )
 
+// earlyWaits are the waits after the first refusals of an instance token,
+// before the hold. The installer that generates the token registers it with
+// the platform and starts the sensor side by side, so the sensor can come
+// first. The platform gives one answer for an unknown, expired, used and
+// revoked token on purpose, so a dead token costs these tries too.
+//
+// Two, not more: the platform allows three starts at once per token and then
+// one in 12 minutes (10 at once and 60 an hour per address). With the first
+// start this is the whole allowance, and holdMin earns the next one. More
+// tries would only be rate limited, and would delay the sensor when the token
+// is there at last.
+var earlyWaits = [...]struct{ least, spread time.Duration }{
+	{15 * time.Second, 15 * time.Second},
+	{150 * time.Second, 90 * time.Second},
+}
+
 // Hold is a pairing stop kept across restarts.
 type Hold struct {
 	// Until is when pairing may be tried again.
@@ -43,6 +59,9 @@ type Hold struct {
 	Inputs string `json:"inputs"`
 	// Stops is the number of stops in a row (the next hold doubles).
 	Stops int `json:"stops"`
+	// Early is the number of earlyWaits used up with these settings, kept so
+	// that restarts do not start them again.
+	Early int `json:"early,omitempty"`
 }
 
 func (s *Store) holdPath() string { return filepath.Join(s.dir, HoldFile) }
@@ -111,18 +130,40 @@ func holdable(err error) bool {
 		errors.Is(err, ErrJobSigningRootMismatch)
 }
 
+// retrySoon reports whether err may be a token the platform does not know
+// yet: a refused instance token of a sensor that has no identity. An
+// organization token exists before a person can copy it, and a fleet can share
+// one, so it holds at once.
+func retrySoon(o *PairOptions, err error) bool {
+	return errors.Is(err, ErrEnrollmentRefused) && o.EnrollmentToken != "" && !o.OrganizationEnrollment && !o.Store.hasIdentity()
+}
+
+// nextEarlyHold is the next of the earlyWaits, or nil when they are used up
+// or a hold with the same settings followed them.
+func nextEarlyHold(prev *Hold, inputs string, now time.Time, reason string, rnd func(int64) int64) *Hold {
+	used := 0
+	if prev != nil && prev.Inputs == inputs {
+		if prev.Stops > 0 || prev.Early < 0 || prev.Early >= len(earlyWaits) {
+			return nil
+		}
+		used = prev.Early
+	}
+	w := earlyWaits[used]
+	return &Hold{Until: now.Add(w.least + time.Duration(rnd(int64(w.spread)+1))), Reason: reason, Inputs: inputs, Early: used + 1}
+}
+
 // nextHold is the hold after a stop: holdMin, doubled for each earlier stop
 // with the same settings, up to holdMax.
 func nextHold(prev *Hold, inputs string, now time.Time, reason string) *Hold {
-	stops := 1
+	stops, early := 1, 0
 	if prev != nil && prev.Inputs == inputs {
-		stops = prev.Stops + 1
+		stops, early = prev.Stops+1, prev.Early
 	}
 	d := holdMin
 	for i := 1; i < stops && d < holdMax; i++ {
 		d *= 2
 	}
-	return &Hold{Until: now.Add(min(d, holdMax)), Reason: reason, Inputs: inputs, Stops: stops}
+	return &Hold{Until: now.Add(min(d, holdMax)), Reason: reason, Inputs: inputs, Stops: stops, Early: early}
 }
 
 // waitHold waits out a hold kept by an earlier run with the same settings,

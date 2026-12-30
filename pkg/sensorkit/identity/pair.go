@@ -218,7 +218,8 @@ type PairOptions struct {
 	// change: a refused enrollment token, an answer without a valid platform
 	// signature (nothing is saved), or a platform that does not sign pairing
 	// answers. Pair records a hold in the state directory (HoldFile: 15
-	// minutes, doubling with each stop in a row up to 6 hours), waits it out
+	// minutes, doubling with each stop in a row up to 6 hours; a refused
+	// instance token is first tried twice more within 5 minutes), waits it out
 	// and tries again; a restart within the hold waits the rest of it
 	// without calling the platform. New settings (another token or code)
 	// end the hold. Off, Pair returns the error.
@@ -452,12 +453,30 @@ func holdStop(ctx context.Context, o *PairOptions, err error) error {
 	if lerr != nil {
 		return lerr
 	}
-	h := nextHold(prev, holdInputs(o), time.Now(), err.Error())
-	if serr := o.Store.SaveHold(h); serr != nil {
+	var h *Hold
+	if retrySoon(o, err) {
+		h = nextEarlyHold(prev, holdInputs(o), time.Now(), err.Error(), o.rnd)
+	}
+	soon := h != nil
+	if !soon {
+		h = nextHold(prev, holdInputs(o), time.Now(), err.Error())
+	}
+	serr := o.Store.SaveHold(h)
+	if serr != nil && soon {
+		// Uncounted, the early waits would never end.
+		soon = false
+		h = nextHold(prev, holdInputs(o), time.Now(), err.Error())
+	}
+	if serr != nil {
 		_, _ = fmt.Fprintf(o.Out, "WARNING: the pairing hold could not be saved, so a restart does not honor it: %v\n", serr)
 	}
-	_, _ = fmt.Fprintf(o.Out, "Pairing stopped: %v\nThe sensor stays up and tries again at %s (a restart waits too). Fix the cause, "+
-		"then change the setting (a new enrollment token or pairing code) to try at once.\n", err, h.Until.UTC().Format(time.RFC3339))
+	if soon {
+		_, _ = fmt.Fprintf(o.Out, "%v\nThe installation may still be registering the token. Trying again at %s (a restart waits too).\n",
+			err, h.Until.UTC().Format(time.RFC3339))
+	} else {
+		_, _ = fmt.Fprintf(o.Out, "Pairing stopped: %v\nThe sensor stays up and tries again at %s (a restart waits too). Fix the cause, "+
+			"then change the setting (a new enrollment token or pairing code) to try at once.\n", err, h.Until.UTC().Format(time.RFC3339))
+	}
 	o.wait = PairRefused
 	if werr := o.sleep(ctx, time.Until(h.Until)); werr != nil {
 		return err
