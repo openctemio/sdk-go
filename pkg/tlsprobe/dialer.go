@@ -3,12 +3,14 @@ package tlsprobe
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -24,6 +26,20 @@ type ProxyError struct {
 
 func (e *ProxyError) Error() string {
 	return fmt.Sprintf("proxy refused the connection (%d): %s", e.Status, e.Body)
+}
+
+// errProxy marks a connection the proxy itself did not make or ended without
+// an answer: it says nothing about the target. The task's forwarder resets a
+// connection to a target it gave up (adapt.ErrGivenUp).
+var errProxy = errors.New("the proxy ended the connection")
+
+// proxyFault wraps a failure on the connection to the proxy. A timeout is not
+// marked: the proxy was still dialing the target.
+func proxyFault(err error) error {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %w", errProxy, err)
+	}
+	return err
 }
 
 // maxProxyBody bounds the refusal body read.
@@ -61,7 +77,15 @@ func Dialer(proxyURL string) (DialFunc, error) {
 		if !ok {
 			return nil, fmt.Errorf("tlsprobe: socks5 dialer has no context")
 		}
-		return cd.DialContext, nil
+		return func(ctx context.Context, network, address string) (net.Conn, error) {
+			// A target's own reset comes as a SOCKS reply, never as a
+			// reset of this connection.
+			c, err := cd.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, proxyFault(err)
+			}
+			return c, nil
+		}, nil
 	}
 	return nil, fmt.Errorf("tlsprobe: proxy scheme %q is not http, socks5 or socks5h", u.Scheme)
 }
@@ -100,13 +124,13 @@ func connectDialer(base *net.Dialer, u *url.URL) DialFunc {
 		}
 		if err := req.Write(c); err != nil {
 			_ = c.Close()
-			return nil, fmt.Errorf("tlsprobe: proxy: %w", err)
+			return nil, fmt.Errorf("tlsprobe: proxy: %w", proxyFault(err))
 		}
 		br := bufio.NewReader(c)
 		resp, err := http.ReadResponse(br, req)
 		if err != nil {
 			_ = c.Close()
-			return nil, fmt.Errorf("tlsprobe: proxy: %w", err)
+			return nil, fmt.Errorf("tlsprobe: proxy: %w", proxyFault(err))
 		}
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxProxyBody))

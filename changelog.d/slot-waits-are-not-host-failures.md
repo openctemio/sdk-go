@@ -8,3 +8,4 @@
 - **A target that never answers is given up port by port.** After ten dials in a row without an answer to a port that never accepted a connection, that port is left alone, with one dial after each pause (15 seconds, up to 2 minutes). Other ports of the host are scanned as before. A host with such a port is a coverage gap, also when its other ports answered, so a finding on that port stays open.
 - **A host or port given up for the task gets a reset instead of a 503**, also through the sandbox's relay, so the tool leaves it alone instead of sending every remaining request.
 - **A request the tool gave up frees its slot at once** (`egress.Limits.Patience`), and the host's silence counts. Before, the slot stayed taken for two minutes.
+- **The recheck of a host a tool gave up no longer takes the forwarder's own reset for the host's** (`tlsprobe`): a connection the proxy ends without an answer says nothing about the target.

@@ -226,6 +226,9 @@ func dialOutcome(ctx context.Context, err error) string {
 	if ctx.Err() != nil {
 		return OutcomeUnknown
 	}
+	if errors.Is(err, errProxy) {
+		return OutcomeUnknown
+	}
 	var pe *ProxyError
 	if errors.As(err, &pe) && (pe.Status == http.StatusServiceUnavailable || pe.Status == http.StatusForbidden) {
 		return OutcomeUnknown
