@@ -198,8 +198,9 @@ var errSlotEvicted = errors.New("egress: the idle connection was closed for anot
 // the unsure tunnels that hold one and are quiet but do not count as idle
 // yet (UnsureSlotIdle): a connection that waits for a slot keeps waiting
 // past Limits.DialTimeout while one is pending. closing counts the
-// connections closed for a waiter whose slots are not free yet: a waiter
-// whose wait ends meanwhile waits for them rather than be refused.
+// connections closed for a waiter, and the tunnels that ended, whose slots
+// are not free yet: a waiter whose wait ends meanwhile waits for them rather
+// than be refused.
 type slotPool struct {
 	ch      chan struct{}
 	waiters int
@@ -257,6 +258,9 @@ type connSlots struct {
 	up, client net.Conn
 
 	parked, evicted, done bool
+	// ended: both directions of the tunnel have ended and its slots are about
+	// to come free (finish).
+	ended bool
 	// pending: an unsure tunnel quiet for Limits.SlotIdle that does not
 	// count as idle yet (slotPool.pending).
 	pending bool
@@ -284,7 +288,7 @@ func (s *connSlots) hush(quiet func() bool) bool {
 	}
 	limit := s.f.limits.SilentConns
 	s.f.hostMu.Lock()
-	if s.silent || s.parked || s.evicted || s.done || !quiet() {
+	if s.silent || s.parked || s.evicted || s.ended || s.done || !quiet() {
 		silent := s.silent
 		s.f.hostMu.Unlock()
 		return silent
@@ -428,6 +432,11 @@ func (s *connSlots) unparkLocked() {
 // one of its slots; its pools count it as closing until drop frees them.
 func (s *connSlots) evictLocked() {
 	s.evicted = true
+	s.closingLocked()
+}
+
+// closingLocked counts the connection's slots as about to come free.
+func (s *connSlots) closingLocked() {
 	if s.hostPool != nil {
 		s.hostPool.closing++
 	}
@@ -463,7 +472,7 @@ func (s *connSlots) pend(quiet func() bool) {
 		return
 	}
 	s.f.hostMu.Lock()
-	s.setPendingLocked(!s.parked && !s.silent && !s.waking && !s.evicted && !s.done && quiet())
+	s.setPendingLocked(!s.parked && !s.silent && !s.waking && !s.evicted && !s.ended && !s.done && quiet())
 	s.f.hostMu.Unlock()
 }
 
@@ -476,7 +485,7 @@ func (s *connSlots) park(idle func() bool) {
 	}
 	f := s.f
 	f.hostMu.Lock()
-	if s.parked || s.silent || s.waking || s.evicted || s.done || (idle != nil && !idle()) {
+	if s.parked || s.silent || s.waking || s.evicted || s.ended || s.done || (idle != nil && !idle()) {
 		f.hostMu.Unlock()
 		return
 	}
@@ -527,6 +536,25 @@ func (s *connSlots) wasEvicted() bool {
 	return s.evicted
 }
 
+// finish marks a tunnel whose two directions have both ended: it is closed for
+// no other connection any more, and one that waits for its slots waits until
+// drop frees them. It reports whether the tunnel was closed for another one
+// before that.
+func (s *connSlots) finish() bool {
+	if s == nil {
+		return false
+	}
+	s.f.hostMu.Lock()
+	defer s.f.hostMu.Unlock()
+	if !s.evicted && !s.ended && !s.done {
+		s.ended = true
+		s.unparkLocked()
+		s.setPendingLocked(false)
+		s.closingLocked()
+	}
+	return s.evicted
+}
+
 // close closes a connection picked for another one (evicted is set): both
 // sides of it, then its slots are freed.
 func (s *connSlots) close() {
@@ -559,12 +587,12 @@ func (s *connSlots) drop() {
 	s.setPendingLocked(false)
 	s.setSilentLocked(false)
 	s.unparkLocked()
-	evicted := s.evicted
+	closing := s.evicted || s.ended
 	relHost, relAddr := s.relHost, s.relAddr
 	s.f.hostMu.Unlock()
 	relAddr()
 	relHost()
-	if evicted {
+	if closing {
 		// The slots are free: the pools no longer count them as closing.
 		s.f.hostMu.Lock()
 		if s.hostPool != nil {

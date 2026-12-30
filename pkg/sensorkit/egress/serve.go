@@ -597,9 +597,13 @@ func (f *Forwarder) pipe(ctx context.Context, c net.Conn, br *bufio.Reader, up n
 		f.endWithHost(up, act, done)
 	}
 	<-done
-	_ = up.Close()
+	// The tunnel is over: it is closed for no other connection from here on.
+	// Closing gives the host's slots back: only once what the tunnel said
+	// about the host is counted, so the connection that waits for a slot is
+	// decided on with it.
+	evicted := sl.finish()
+	defer func() { _ = up.Close() }()
 	rec.BytesOut, rec.BytesIn = out, in
-	evicted := sl.wasEvicted()
 	if errors.Is(meterErr, ErrHostBusy) {
 		// The tunnel was silent and found no slot, or no token of the rate,
 		// in time for its first request.

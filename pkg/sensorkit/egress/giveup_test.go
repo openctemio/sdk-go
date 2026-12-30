@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -107,58 +108,238 @@ func TestAGivenUpNameLeavesTheOtherNamesOfItsAddress(t *testing.T) {
 	}
 }
 
-// A tool that gave a request up after its own timeout leaves nothing
-// behind: the slot is free at once and the host's silence counts, on plain
-// HTTP and on a tunnel. The slot was held for UpstreamIdle (two minutes).
+// abandonedSends send one request to a.example.com and read nothing after it.
+var abandonedSends = map[string]func(c net.Conn, port int){
+	"plain HTTP": func(c net.Conn, port int) {
+		_, _ = fmt.Fprintf(c, "GET http://a.example.com:%d/ HTTP/1.1\r\nHost: a.example.com:%d\r\n\r\n", port, port)
+	},
+	"tunnel": func(c net.Conn, port int) {
+		_, _ = fmt.Fprintf(c, "CONNECT a.example.com:%d HTTP/1.1\r\n\r\n", port)
+		_, _ = http.ReadResponse(bufio.NewReader(c), nil)
+		_, _ = io.WriteString(c, "\x16\x03\x01\x00\x01\x01")
+	},
+}
+
+// onCloseConn calls onClose before its first Close.
+type onCloseConn struct {
+	*net.TCPConn
+	once    sync.Once
+	onClose func()
+}
+
+func (c *onCloseConn) Close() error {
+	c.once.Do(c.onClose)
+	return c.TCPConn.Close()
+}
+
+// abandon sends a request and leaves at once; the host's side of the connection
+// is handed to service. The forwarder has one slot for the host.
+// atClose is how many timeouts of the host were counted when the forwarder
+// closed the connection to it, which is what gives the slot back.
+func abandon(t *testing.T, patience time.Duration, send func(net.Conn, int), service func(c net.Conn, left <-chan struct{})) (f *Forwarder, atClose <-chan int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted, left := make(chan struct{}), make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		close(accepted)
+		service(c, left)
+		<-t.Context().Done()
+		_ = c.Close()
+	}()
+	scope := Scope{Names: map[string][]netip.Addr{"a.example.com": {addr("127.0.0.1")}}}
+	f = New(scope, Limits{Rate: 1000, PerHostRate: 1000, PerHostConns: 1, Patience: patience})
+	counted := make(chan int, 1)
+	f.Dial = func(ctx context.Context, network, a string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, a)
+		if err != nil {
+			return nil, err
+		}
+		return &onCloseConn{TCPConn: c.(*net.TCPConn), onClose: func() { counted <- timeoutsOf(f) }}, nil
+	}
+	c, err := net.Dial("tcp", serve(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(c, ln.Addr().(*net.TCPAddr).Port)
+	_ = c.Close()
+	close(left)
+	select {
+	case <-accepted: // the forwarder holds the slot
+	case <-time.After(30 * time.Second):
+		t.Fatal("the request never reached the service")
+	}
+	return f, counted
+}
+
+// timeoutsOf is how many timeouts of a.example.com are counted. Its address
+// has a count of its own.
+func timeoutsOf(f *Forwarder) int {
+	for _, st := range f.TargetRate().Summary().HostStats {
+		if st.Host == "a.example.com" {
+			return st.Timeouts
+		}
+	}
+	return 0
+}
+
+// A tool that gave a request up leaves nothing behind, on plain HTTP and on
+// a tunnel: once the host had the tool's own timeout to answer in, the slot is
+// free (it was held for UpstreamIdle, two minutes) and the host's silence
+// counts. It is counted before the slot is free: whoever waits for the slot is
+// decided on with it. A tool that left early does not shorten the host's time.
 func TestARequestTheToolGaveUpFreesItsSlot(t *testing.T) {
 	const patience = 300 * time.Millisecond
-	for name, send := range map[string]func(c net.Conn, port int){
-		"plain HTTP": func(c net.Conn, port int) {
-			_, _ = fmt.Fprintf(c, "GET http://a.example.com:%d/ HTTP/1.1\r\nHost: a.example.com:%d\r\n\r\n", port, port)
-		},
-		"tunnel": func(c net.Conn, port int) {
-			_, _ = fmt.Fprintf(c, "CONNECT a.example.com:%d HTTP/1.1\r\n\r\n", port)
-			_, _ = http.ReadResponse(bufio.NewReader(c), nil)
-			_, _ = io.WriteString(c, "\x16\x03\x01\x00\x01\x01")
-		},
-	} {
+	for name, send := range abandonedSends {
 		t.Run(name, func(t *testing.T) {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ln.Close()
-			go func() {
-				for {
-					c, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					defer c.Close() // never reads, never answers, never closes
-				}
-			}()
-			scope := Scope{Names: map[string][]netip.Addr{"a.example.com": {addr("127.0.0.1")}}}
-			f := New(scope, Limits{Rate: 1000, PerHostRate: 1000, PerHostConns: 1, Patience: patience})
-			proxy := serve(t, f)
-			c, err := net.Dial("tcp", proxy)
-			if err != nil {
-				t.Fatal(err)
-			}
-			send(c, ln.Addr().(*net.TCPAddr).Port)
-			time.Sleep(patience + 20*time.Millisecond)
-			_ = c.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			begin := time.Now()
+			f, atClose := abandon(t, patience, send, func(net.Conn, <-chan struct{}) {}) // never answers, never closes
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			release, _, err := f.hostSlot(ctx, "a.example.com")
 			if err != nil {
 				t.Fatalf("the slot is still held: %v", err)
 			}
-			release()
-			st := f.TargetRate().Summary().HostStats
-			if len(st) == 0 || st[0].Timeouts != 1 {
-				t.Errorf("the host's silence did not count: %+v", st)
+			defer release()
+			if d := time.Since(begin); d < patience {
+				t.Errorf("the host had only %v to answer in, want %v", d, patience)
+			}
+			if n := <-atClose; n != 1 {
+				t.Errorf("%d timeouts counted when the slot was given back, want 1", n)
+			}
+			if n := timeoutsOf(f); n != 1 {
+				t.Errorf("%d timeouts counted, want 1", n)
 			}
 		})
+	}
+}
+
+// The tool left before its timeout and the host answered within it: the host
+// did nothing wrong.
+func TestAToolThatLeftEarlyIsNotTheHostsSilence(t *testing.T) {
+	for name, send := range abandonedSends {
+		t.Run(name, func(t *testing.T) {
+			f, _ := abandon(t, time.Minute, send, func(c net.Conn, left <-chan struct{}) {
+				_, _ = c.Read(make([]byte, 1024))
+				<-left
+				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+				_ = c.Close()
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			release, _, err := f.hostSlot(ctx, "a.example.com")
+			if err != nil {
+				t.Fatalf("the slot is still held: %v", err)
+			}
+			defer release()
+			if n := timeoutsOf(f); n != 0 {
+				t.Errorf("%d timeouts counted for a host that answered", n)
+			}
+		})
+	}
+}
+
+// A tunnel that ended is closed for no other connection while what it said about
+// the host is counted: its timeout counts once, and it is no "slots full" gap.
+func TestAnEndedTunnelIsNotClosedForAnother(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	scope := Scope{Names: map[string][]netip.Addr{"a.example.com": {addr("127.0.0.1")}}}
+	f := New(scope, Limits{Rate: 1000, PerHostRate: 1000, PerHostConns: 1, Patience: 100 * time.Millisecond})
+	var sl *connSlots
+	var victims []*connSlots
+	f.Dial = func(ctx context.Context, network, a string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, a)
+		if err != nil {
+			return nil, err
+		}
+		return &onCloseConn{TCPConn: c.(*net.TCPConn), onClose: func() {
+			// The slots are still held: another connection looks for one to close.
+			sl.park(nil)
+			f.hostMu.Lock()
+			defer f.hostMu.Unlock()
+			for _, p := range f.hostConns {
+				if v := f.evictLocked(p); v != nil {
+					victims = append(victims, v)
+				}
+			}
+		}}, nil
+	}
+	up, rec, err := f.dial(t.Context(), "connect", "a.example.com", ln.Addr().(*net.TCPAddr).Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl = slotsOf(up)
+	tool, side := net.Pipe()
+	go func() {
+		_, _ = io.WriteString(tool, "\x16\x03\x01\x00\x01\x01")
+		_ = tool.Close()
+	}()
+	f.pipe(t.Context(), side, bufio.NewReader(side), up, rec)
+	if len(victims) != 0 || sl.wasEvicted() {
+		t.Error("the ended tunnel was closed for another connection")
+	}
+	if n := timeoutsOf(f); n != 1 {
+		t.Errorf("%d timeouts counted, want 1", n)
+	}
+	for _, g := range f.TargetRate().Summary().Gaps {
+		if g.Reason == adapt.GapSlotsFull {
+			t.Errorf("gap %+v", g)
+		}
+	}
+	if w, pending, idle, closing := poolCounts(f); w+pending+idle+closing != 0 {
+		t.Errorf("left behind: %d waiting, %d pending, %d idle, %d closing", w, pending, idle, closing)
+	}
+}
+
+// A connection that waits for the slot of a tunnel that ended gets it when it
+// is given back, also when its own wait is over meanwhile.
+func TestAWaiterGetsTheSlotOfAnEndedTunnel(t *testing.T) {
+	const wait = 50 * time.Millisecond
+	f := New(Scope{}, Limits{Rate: 1000, PerHostRate: 1000, PerHostConns: 1, SlotIdle: time.Second, DialTimeout: wait})
+	release, pool, err := f.hostSlot(t.Context(), "a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &connSlots{f: f, hostPool: pool, relHost: release, relAddr: func() {}}
+	s.park(nil)
+	if s.finish() {
+		t.Fatal("closed for another connection before any waited")
+	}
+	got := make(chan error, 1)
+	go func() {
+		release, _, err := f.hostSlot(t.Context(), "a.example.com")
+		if err == nil {
+			release()
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("the wait ended before the slot was free: %v", err)
+	case <-time.After(4 * wait):
+	}
+	s.park(nil)
+	s.pend(func() bool { return true })
+	if s.finish() {
+		t.Error("the ended tunnel was closed for the waiting connection")
+	}
+	s.drop()
+	if err := <-got; err != nil {
+		t.Errorf("the waiting connection: %v", err)
+	}
+	if w, pending, idle, closing := poolCounts(f); w+pending+idle+closing != 0 {
+		t.Errorf("left behind: %d waiting, %d pending, %d idle, %d closing", w, pending, idle, closing)
 	}
 }
 
