@@ -3,6 +3,9 @@ package adapt
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -12,9 +15,15 @@ import (
 // counts it as the failure it is and leaves the target alone.
 var ErrGivenUp = errors.New("adapt: given up for this task")
 
-// GapDetailNoAnswer is the detail of a host none of whose ports accepted a
-// connection, one of them having been given up (deadPort).
-const GapDetailNoAnswer = "no connection was accepted; dials to port %d stayed without an answer"
+// Details of a host with a port that was left alone (deadPort): none of its
+// ports accepted a connection, or another one did.
+const (
+	GapDetailNoAnswer   = "no connection was accepted; dials to port %s stayed without an answer"
+	GapDetailSilentPort = "port %s never answered and was left alone; other ports were scanned"
+)
+
+// maxGapPorts bounds the ports a gap's detail names.
+const maxGapPorts = 5
 
 // deadPort is a port of a host that never accepted a connection in this
 // task and whose dials got no answer (a timeout, or no route). It is what
@@ -144,23 +153,34 @@ func (c *HostRate) portOpenedLocked(h *hostState, port int) {
 	}
 }
 
-// deadPortGapLocked makes a host a gap when none of its ports accepted a
-// connection and one of them was left alone: nothing of it was scanned. A
-// host with an open port keeps its coverage, as with any closed port.
+// deadPortGapLocked makes a host a gap when one of its ports was left alone:
+// connections to that port were kept from the host, so what an earlier run
+// found there was not looked at again. A gap names a host, not a port, so
+// the whole host counts as not covered, also when other ports answered.
 func (c *HostRate) deadPortGapLocked(h *hostState) {
-	if len(h.openPorts) > 0 || h.connected {
-		return
-	}
-	port := 0
+	var ports []int
 	for p, d := range h.deadPorts {
-		if d.trips > 0 && (port == 0 || p < port) {
-			port = p
+		if d.trips > 0 {
+			ports = append(ports, p)
 		}
 	}
-	if port == 0 {
+	if len(ports) == 0 {
 		return
 	}
-	c.setGap(h, GapBreakerOpen, fmt.Sprintf(GapDetailNoAnswer, port))
+	slices.Sort(ports)
+	names := make([]string, 0, maxGapPorts+1)
+	for i, p := range ports {
+		if i == maxGapPorts {
+			names = append(names, fmt.Sprintf("and %d more", len(ports)-i))
+			break
+		}
+		names = append(names, strconv.Itoa(p))
+	}
+	detail := GapDetailNoAnswer
+	if len(h.openPorts) > 0 || h.connected {
+		detail = GapDetailSilentPort
+	}
+	c.setGap(h, GapBreakerOpen, fmt.Sprintf(detail, strings.Join(names, ", ")))
 	if h.gap == GapBreakerOpen && h.gapCause == "" {
 		h.gapCause = GapCauseNoAnswer
 	}

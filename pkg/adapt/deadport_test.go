@@ -48,8 +48,55 @@ func TestAFilteredPortDoesNotTakeTheHostWithIt(t *testing.T) {
 	if err := c.Acquire(t.Context(), "h"); err != nil {
 		t.Fatalf("the host: %v", err)
 	}
-	if s := c.Summary(); s.GapsTotal != 0 || s.Throttled != 0 || s.CircuitOpens != 0 {
-		t.Fatalf("a host with a filtered port is not fully covered: %+v", s)
+	if s := c.Summary(); s.Throttled != 0 || s.CircuitOpens != 0 {
+		t.Fatalf("the filtered port slowed the host: %+v", s)
+	}
+}
+
+// Dials to a port that was left alone never reached the host: what an
+// earlier run found there was not looked at again. The host is a gap,
+// though its other port answered.
+func TestAPortLeftAloneIsAGapOfAHealthyHost(t *testing.T) {
+	for name, healthyFirst := range map[string]bool{"healthy port first": true, "silent port first": false} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := testCtl(t, 100)
+			healthy := func() {
+				if err := dialPort(c, "h", 8080, true); err != nil {
+					t.Fatal(err)
+				}
+				c.Report("h", Event{Signal: Answered})
+			}
+			if healthyFirst {
+				healthy()
+			}
+			for range 12 {
+				_ = dialPort(c, "h", 80, false)
+				_ = dialPort(c, "h", 21, false)
+			}
+			healthy()
+			s := c.Summary()
+			if s.GapsTotal != 1 || s.Gaps[0].Host != "h" || s.Gaps[0].Reason != GapBreakerOpen || s.Gaps[0].Cause != GapCauseNoAnswer {
+				t.Fatalf("gaps %+v, want the host", s.Gaps)
+			}
+			if d := s.Gaps[0].Detail; !strings.Contains(d, "21, 80") || strings.Contains(d, "8080") {
+				t.Errorf("detail %q does not name the ports", d)
+			}
+		})
+	}
+}
+
+// A port that failed fewer times was dialed every time: nothing was kept
+// from it, and a filtered port is no gap.
+func TestAFilteredPortThatWasAlwaysDialedIsNoGap(t *testing.T) {
+	c, _ := testCtl(t, 100)
+	_ = dialPort(c, "h", 443, true)
+	for range TargetRate.DeadPortDials - 1 {
+		if err := dialPort(c, "h", 5432, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := c.Summary(); s.GapsTotal != 0 {
+		t.Fatalf("gaps %+v", s.Gaps)
 	}
 }
 

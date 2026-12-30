@@ -324,10 +324,13 @@ slows" above).
 **A port that never answers** (`HostRate.ReportNoAnswer`). A scan of ports meets thousands of filtered ports,
 so one failed dial says nothing. The same port asked ten times in a row is a tool that keeps asking a port
 that is not there, and each such dial holds a connection slot until it times out. A connection that is
-accepted, and a refused one (the host answers there), clear the port. The host becomes a coverage gap
-(`breaker_open`, cause `no_answer`) when none of its ports accepted a connection, or when a port that was
-left alone opened later and dials had been refused meanwhile. A host with an open port and a filtered one is
-covered as before. Hosts past the bound of tracked hosts share one state and are not judged this way.
+accepted, and a refused one (the host answers there), clear the port. A host with a port that was left alone
+is a coverage gap (`breaker_open`, cause `no_answer`), also when its other ports answered: connections to that
+port were kept from the host, so what an earlier run found there was not looked at again and must stay open.
+**A gap names a host, not a port, so the whole host counts as not covered in that run**; the detail names the
+ports. This keeps findings of the other ports open too, which is the safe side. A port that opened later is a
+gap as well when dials had been refused meanwhile. A filtered port that was asked fewer than ten times in a
+row is no gap. Hosts past the bound of tracked hosts share one state and are not judged this way.
 
 **Given up: a reset, not an answer.** While a breaker is open for a pause, a refused connection is answered
 503. To a tool any answer is a working host, so it goes on asking. Once a host or a port is given up for the
