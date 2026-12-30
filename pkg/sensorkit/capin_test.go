@@ -248,12 +248,14 @@ func TestAutoTrustThroughTheConfiguredProxy(t *testing.T) {
 		}
 		tunnels.Add(1)
 		w.WriteHeader(http.StatusOK)
-		c, _, err := w.(http.Hijacker).Hijack()
+		c, buffered, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			_ = up.Close()
 			return
 		}
-		go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+		// The server may already have read the first byte the client sent into
+		// the tunnel: only the buffered reader still has it.
+		go func() { _, _ = io.Copy(up, buffered); _ = up.Close() }()
 		go func() { _, _ = io.Copy(c, up); _ = c.Close() }()
 	}))
 	t.Cleanup(proxy.Close)
