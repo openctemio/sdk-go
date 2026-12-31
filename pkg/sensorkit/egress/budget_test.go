@@ -59,6 +59,9 @@ type meter struct {
 	// that is not the canary's.
 	canaryOnly atomic.Bool
 	resetTool  atomic.Bool
+	// readsGoodbye: a connection is closed only once the client's last bytes
+	// were read (goodbyeConn).
+	readsGoodbye atomic.Bool
 
 	mu       sync.Mutex
 	canaryN  int // requests of the canary (not in arrivals)
@@ -158,7 +161,7 @@ func newMeterAt(t *testing.T, useTLS bool, ip string, h2 bool) *meter {
 			m.mu.Unlock()
 		}
 	}
-	m.srv.Listener = &resetListener{Listener: inner, reset: &m.reset}
+	m.srv.Listener = &resetListener{Listener: inner, reset: &m.reset, readsGoodbye: &m.readsGoodbye}
 	if useTLS {
 		m.srv.StartTLS()
 	} else {
@@ -171,7 +174,22 @@ func newMeterAt(t *testing.T, useTLS bool, ip string, h2 bool) *meter {
 // resetListener resets accepted connections while reset is set.
 type resetListener struct {
 	net.Listener
-	reset *atomic.Bool
+	reset, readsGoodbye *atomic.Bool
+}
+
+// goodbyeConn reads what the client still sends before it closes. A client
+// ends TLS with a last message; a connection closed with that message unread
+// ends in a reset, though every request on it was answered.
+type goodbyeConn struct{ *net.TCPConn }
+
+func (c goodbyeConn) Close() error {
+	err := c.CloseWrite()
+	go func() {
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.Copy(io.Discard, c.TCPConn)
+		_ = c.TCPConn.Close()
+	}()
+	return err
 }
 
 func (l *resetListener) Accept() (net.Conn, error) {
@@ -181,6 +199,9 @@ func (l *resetListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		if !l.reset.Load() {
+			if tc, ok := c.(*net.TCPConn); ok && l.readsGoodbye.Load() {
+				c = goodbyeConn{tc}
+			}
 			return c, nil
 		}
 		if tc, ok := c.(*net.TCPConn); ok {

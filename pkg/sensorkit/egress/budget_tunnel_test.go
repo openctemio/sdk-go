@@ -310,6 +310,7 @@ func TestCanaryOnlyPushbackSlowsAndTheScanCompletes(t *testing.T) {
 	b := adapt.DefaultBudget()
 	m := newMeter(t, true)
 	m.canaryOnly.Store(true)
+	m.readsGoodbye.Store(true) // no reset of its own
 	f, proxy := budgetForwarder(t, b, "example.com")
 	target := m.url("example.com")
 	stop := canary(t, f, m.roots(), target)
