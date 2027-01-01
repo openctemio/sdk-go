@@ -122,7 +122,7 @@ func (k *Kit) setupSandbox() error {
 	if err != nil {
 		return err
 	}
-	b, err := newProcessBackend(executor.Config{Mode: mode, ReadDeny: k.protectedPaths(),
+	b, err := newProcessBackend(executor.Config{Mode: mode, ReadDeny: k.protectedPaths(), Private: k.hiddenPaths(),
 		ConfineNetwork: netMode != executor.ModeOff, RequireNetwork: netMode == executor.ModeRequired, Shared: k.s.shared,
 		RefuseActiveWhenUnmet: !exit})
 	if err != nil {
@@ -141,6 +141,9 @@ func (k *Kit) setupSandbox() error {
 	}
 	for _, m := range st.Missing {
 		_, _ = fmt.Fprintf(k.errw, "Warning: tool sandbox: %s\n", m)
+	}
+	if len(k.hiddenPaths()) > 0 && (!st.Sandboxed || st.Landlock == 0) {
+		_, _ = fmt.Fprintf(k.errw, "Warning: the content directory is not hidden from tools: the tool sandbox does not limit which files they read here\n")
 	}
 	switch {
 	case st.RequiredUnmet != "":
@@ -188,6 +191,16 @@ func (k *Kit) setupEnvelopes() {
 	default:
 		_, _ = fmt.Fprintf(k.out, "  Tool envelope: rlimits and priorities (no per-task cgroup: %s)\n", why)
 	}
+}
+
+// hiddenPaths are the directories a tool reads only what its task was given
+// of: the content cache. The directory need not exist yet.
+func (k *Kit) hiddenPaths() []string {
+	root := k.contentRoot()
+	if root == "" {
+		return nil
+	}
+	return []string{root}
 }
 
 // protectedPaths are the files no tool may read: the renewable API key, the

@@ -103,8 +103,14 @@ func (p *contentPlatform) downloadsOf(d string) int {
 // key pinned in its identity, on a local store.
 func contentKit(t *testing.T, p *contentPlatform, shared bool) *Kit {
 	t.Helper()
+	return contentKitAt(t, p, shared, filepath.Join(t.TempDir(), "store"))
+}
+
+// contentKitAt is contentKit with its local store at storeDir.
+func contentKitAt(t *testing.T, p *contentPlatform, shared bool, storeDir string) *Kit {
+	t.Helper()
 	clearEnv(t)
-	st, err := localstore.Open(localstore.Options{Dir: filepath.Join(t.TempDir(), "store"), CreateKey: true, Logf: func(string, ...any) {}})
+	st, err := localstore.Open(localstore.Options{Dir: storeDir, CreateKey: true, Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +121,11 @@ func contentKit(t *testing.T, p *contentPlatform, shared bool) *Kit {
 	t.Cleanup(func() { _ = k.client.Close() })
 	// Packs are read-only: make the tree removable for the test's cleanup.
 	t.Cleanup(func() {
-		_ = filepath.WalkDir(k.contentRoot(), func(path string, d os.DirEntry, err error) error {
+		root, err := filepath.EvalSymlinks(k.contentRoot())
+		if err != nil {
+			return
+		}
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err == nil && d.IsDir() {
 				_ = os.Chmod(path, 0o700)
 			}
