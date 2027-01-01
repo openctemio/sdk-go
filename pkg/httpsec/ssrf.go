@@ -241,6 +241,27 @@ const DefaultResponseHeaderTimeout = 15 * time.Second
 // The header wait never exceeds timeout when timeout is set: the request's
 // own bound still ends it.
 func SafeHTTPClientWith(timeout, headerTimeout time.Duration) *http.Client {
+	return safeHTTPClient(timeout, headerTimeout)
+}
+
+// SafeHTTPClientForHost is SafeHTTPClient for a client of one endpoint that
+// the owner of this host wrote in its own configuration, such as the bucket
+// of a mailbox file. On a network whose only way out is a proxy, such a name
+// may not resolve here; the request for that exact name is still sent and the
+// proxy resolves it. The trust belongs to this client alone. Every other
+// check stays: other names that do not resolve, names that resolve to a
+// blocked address, IP literals and the blocked host names are refused. The
+// client follows no redirect.
+//
+// Never pass a name that comes from the platform, a job or a web page: that
+// would let it skip the address check.
+func SafeHTTPClientForHost(timeout time.Duration, host string) *http.Client {
+	c := safeHTTPClient(timeout, 0, host)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+func safeHTTPClient(timeout, headerTimeout time.Duration, ownHosts ...string) *http.Client {
 	if headerTimeout <= 0 {
 		headerTimeout = DefaultResponseHeaderTimeout
 	}
@@ -250,7 +271,7 @@ func SafeHTTPClientWith(timeout, headerTimeout time.Duration) *http.Client {
 	proxies := &sync.Map{}
 	tr := guardedTransportVia(IsIPBlocked, proxies)
 	tr.ResponseHeaderTimeout = headerTimeout
-	tr.Proxy = guardedProxy(ContentProxy().Func(), IsIPBlocked, proxies)
+	tr.Proxy = guardedProxy(ContentProxy().Func(), IsIPBlocked, proxies, ownHosts...)
 	tr.TLSClientConfig = contentTLSConfig()
 	return &http.Client{
 		Timeout:       timeout,
