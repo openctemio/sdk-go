@@ -83,8 +83,19 @@ const (
 	gib = int64(1) << 30
 )
 
-// toolDefaults are conservative priors; the history replaces them after a
-// few jobs.
+// measuredJobs is how many jobs must have reported a real CPU (or memory)
+// figure before a tool's learned demand may be below its prior.
+const measuredJobs = 5
+
+// minJobCores and minJobMem are the least a learned demand counts for,
+// however little the jobs measured.
+const (
+	minJobCores = 0.1
+	minJobMem   = 64 * mib
+)
+
+// toolDefaults are conservative priors; the history replaces them once
+// enough jobs were measured.
 var toolDefaults = map[string]toolDefault{
 	"nuclei":      {cores: 1.0, mem: 512 * mib, secondsPerTarget: 20},
 	"trivy":       {cores: 1.0, mem: 1 * gib, secondsPerTarget: 60},
@@ -97,6 +108,13 @@ var toolDefaults = map[string]toolDefault{
 	"httpx":       {cores: 0.5, mem: 256 * mib, secondsPerTarget: 5},
 	"dnsx":        {cores: 0.5, mem: 128 * mib, secondsPerTarget: 2},
 	"katana":      {cores: 1.0, mem: 512 * mib, secondsPerTarget: 60},
+	"dnsx-enum":   {cores: 0.5, mem: 128 * mib, secondsPerTarget: 30},
+	"reach-probe": {cores: 0.1, mem: 64 * mib, secondsPerTarget: 5},
+	// Content downloads: mostly waiting, some unpacking.
+	"refresh_content": {cores: 0.5, mem: 256 * mib, secondsPerTarget: 60},
+	// Lookups that start no process, so nothing ever measures them.
+	"asn":  {cores: 0.1, mem: 64 * mib, secondsPerTarget: 5},
+	"rdap": {cores: 0.1, mem: 64 * mib, secondsPerTarget: 5},
 }
 
 // genericDefault is the prior for a tool not in toolDefaults.
@@ -118,6 +136,10 @@ type toolCost struct {
 	SecondsPerTarget float64 `json:"seconds_per_target"`
 	// Samples counts the successful jobs learned from.
 	Samples int `json:"samples"`
+	// CPUSamples and MemSamples count the jobs that reported a measured
+	// CPU time and peak memory. Until then the figures above are the prior.
+	CPUSamples int `json:"cpu_samples,omitempty"`
+	MemSamples int `json:"mem_samples,omitempty"`
 }
 
 type costFile struct {
@@ -189,7 +211,7 @@ func NewCostBook(path string) (*CostBook, error) {
 
 func validCost(c *toolCost) bool {
 	ok := func(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 }
-	return ok(c.Cores) && ok(c.CPUSeconds) && ok(c.SecondsPerTarget) && c.MemBytes >= 0 && c.Samples >= 0
+	return ok(c.Cores) && ok(c.CPUSeconds) && ok(c.SecondsPerTarget) && c.MemBytes >= 0 && c.Samples >= 0 && c.CPUSamples >= 0 && c.MemSamples >= 0
 }
 
 func defaultFor(tool string) toolDefault {
@@ -229,24 +251,29 @@ func (b *CostBook) Observe(s JobSample) {
 		return
 	}
 	targets := max(s.Targets, 1)
-	first := c.Samples == 0
-	ewma := func(old, v float64) float64 {
-		if first {
+	// average moves old toward v; the first figure replaces it.
+	average := func(samples int, old, v float64) float64 {
+		if samples == 0 {
 			return v
 		}
 		return (1-costAlpha)*old + costAlpha*v
 	}
-	c.SecondsPerTarget = ewma(c.SecondsPerTarget, wall/float64(targets))
+	c.SecondsPerTarget = average(c.Samples, c.SecondsPerTarget, wall/float64(targets))
 	if s.CPUSeconds > 0 {
-		c.CPUSeconds = ewma(c.CPUSeconds, s.CPUSeconds)
-		c.Cores = ewma(c.Cores, s.CPUSeconds/wall)
+		c.CPUSeconds = average(c.CPUSamples, c.CPUSeconds, s.CPUSeconds)
+		c.Cores = average(c.CPUSamples, c.Cores, s.CPUSeconds/wall)
+		c.CPUSamples++
 	}
 	if s.PeakRSSBytes > 0 {
+		// The first measured peak replaces the prior, but not a figure that
+		// is already above it (an out-of-memory kill raised it).
+		first := c.MemSamples == 0 && c.MemBytes <= b.priorLocked(s.Tool).mem
 		if first || s.PeakRSSBytes > c.MemBytes {
 			c.MemBytes = s.PeakRSSBytes
 		} else {
 			c.MemBytes = int64(0.9*float64(c.MemBytes) + 0.1*float64(s.PeakRSSBytes))
 		}
+		c.MemSamples++
 	}
 	c.Samples++
 }
@@ -276,15 +303,25 @@ func toEstimate(cpu float64, mem int64, secondsPerTarget float64) ToolEstimate {
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
 
-// jobDemand is the CPU cores and memory one running job of the tool needs.
+// jobDemand is the CPU cores and memory one running job of the tool needs:
+// the learned figures, but never below the prior until measuredJobs jobs
+// were measured, and never below minJobCores and minJobMem.
 func (b *CostBook) jobDemand(tool string) (cores float64, mem int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if c := b.tools[tool]; c != nil && c.Cores > 0 && c.MemBytes > 0 {
-		return c.Cores, c.MemBytes
-	}
 	d := b.priorLocked(tool)
-	return d.cores, d.mem
+	c := b.tools[tool]
+	if c == nil || c.Cores <= 0 || c.MemBytes <= 0 {
+		return d.cores, d.mem
+	}
+	cores, mem = c.Cores, c.MemBytes
+	if c.CPUSamples < measuredJobs {
+		cores = max(cores, d.cores)
+	}
+	if c.MemSamples < measuredJobs {
+		mem = max(mem, d.mem)
+	}
+	return max(cores, minJobCores), max(mem, minJobMem)
 }
 
 // Tools returns the tools with a learned history, sorted.

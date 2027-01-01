@@ -76,6 +76,9 @@ func TestMain(m *testing.M) {
 		if code, ok := pressureHostile(mode); ok {
 			os.Exit(code)
 		}
+		if code, ok := usageHostile(mode); ok {
+			os.Exit(code)
+		}
 		os.Exit(hostile(mode))
 	}
 	os.Exit(m.Run())

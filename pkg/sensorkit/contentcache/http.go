@@ -24,6 +24,9 @@ type HTTPFetcher struct {
 	// Do sends an authenticated request (the sensor's client).
 	Do func(*http.Request) (*http.Response, error)
 
+	// sleep waits before a refused request is sent again (nil: a timer).
+	sleep func(ctx context.Context, d time.Duration) error
+
 	mu      sync.Mutex
 	etag    string
 	desired *DesiredState
@@ -43,7 +46,39 @@ const maxIndexBytes = 16 << 20
 
 var _ IndexFetcher = (*HTTPFetcher)(nil)
 
+// get sends one request, and sends it again after a wait while the platform
+// refuses it for its rate (wait.go). The last refusal is returned as it is.
 func (f *HTTPFetcher) get(ctx context.Context, path string, hdr http.Header) (*http.Response, error) {
+	left, bounded := ctx.Value(waitsKey{}).(*waits)
+	if !bounded {
+		left = &waits{left: requestWaits}
+	}
+	for refusals := 0; ; refusals++ {
+		// Built again each time: a signed request is good for one use.
+		resp, err := f.send(ctx, path, hdr)
+		if err != nil || !refusedForRate(resp) {
+			return resp, err
+		}
+		d := waitFor(resp.Header.Get("Retry-After"), refusals)
+		if end, ok := ctx.Deadline(); ok && time.Until(end) <= d {
+			return resp, nil // the caller's time ends before the wait does
+		}
+		if !left.take(d) {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		wait := f.sleep
+		if wait == nil {
+			wait = sleep
+		}
+		if err := wait(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (f *HTTPFetcher) send(ctx context.Context, path string, hdr http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(f.BaseURL, "/")+path, nil)
 	if err != nil {
 		return nil, err

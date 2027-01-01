@@ -362,12 +362,12 @@ func (c *Cache) install(ctx context.Context, p Pack) (string, error) {
 	if df, ok := c.opts.Fetch.(IndexFetcher); ok {
 		// A delta install falls back to the full archive on any failure:
 		// the result is verified the same way either way.
-		if files, err := c.installDelta(ctx, df, p.Digest, st.Size); err == nil {
+		if files, err := c.installDelta(withWaits(ctx, requestWaits), df, p.Digest, st.Size); err == nil {
 			c.stats.add(func(s *Stats) { s.Misses++ })
 			return c.store(p.Digest, files, p.Signature)
 		}
 	}
-	rc, err := c.opts.Fetch.Fetch(ctx, p.Digest)
+	rc, err := c.opts.Fetch.Fetch(withWaits(ctx, requestWaits), p.Digest)
 	if err != nil {
 		return "", fmt.Errorf("fetch %s: %w", p.Digest, err)
 	}
@@ -561,6 +561,7 @@ func (c *Cache) Sync(ctx context.Context, desired []Pack, revoked []string) Sync
 		}
 	}
 
+	ctx = withWaits(ctx, syncWaits)
 	want := map[string]bool{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup

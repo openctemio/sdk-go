@@ -933,6 +933,7 @@ func (h *Host) run(ctx context.Context, m tool.Manifest, task tool.Task, o RunOp
 		}
 	}
 	s.finish(res, stopReason, stopClass, stderr, start, execution)
+	recordUsage(ctx, res, s.oom != "")
 	// The canary ends first: its counts are part of the rate outcome.
 	canary.end()
 	lines := unconfinedBudget(p, eg, s.out)
