@@ -8,6 +8,39 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.57.1 — 2027-01-01
+
+### Behaviour change: job slots follow what the tools really use
+
+- A tool run through the tool host now reports its CPU time and peak memory
+  to the sensor's cost history. Before, the history kept the built-in
+  estimates, so a small host ran fewer jobs than it could.
+- After 5 measured jobs of a tool its measured figures size the job slots;
+  until then the higher of the measurement and the built-in estimate counts.
+  A small host may run more jobs at once, up to the configured limit. Set
+  `SENSOR_MAX_JOBS` to keep fewer.
+- A job killed for lack of memory raises that tool's memory figure.
+- New built-in estimates for `asn`, `rdap`, `dnsx-enum`, `reach-probe` and
+  `refresh_content`.
+
+### Added: metering a tool run outside a command
+
+- `core.RecordTaskUsage` and `core.MeterProcessUsage`.
+
+### Changed: a content pack that changed much is downloaded whole
+
+- A new version of a content pack is fetched file by file only when at most 200 files and at most half of its bytes are missing. Otherwise the sensor downloads the pack in one request, instead of one request for each file.
+
+### Fixed: the content directory is hidden from tools that were not given it
+
+- A tool reads the content packs of its own task and no others. Its own packs stay readable wherever the data directory lies, also behind a symbolic link.
+- Where the tool sandbox does not limit which files a tool reads (`SENSOR_SANDBOX=off`, no Landlock, not Linux), the sensor says so once at start and works as before.
+
+### Fixed: a content update waits when the platform refuses it for its rate
+
+- When the platform answers a content request with `429`, the sensor waits as long as `Retry-After` says and asks again, instead of giving up the update and downloading the whole pack. The wait has a random part, so sensors behind one address do not all come back in the same second.
+- Every wait is bounded, whatever the header says or if it is missing: 15 seconds for one wait, 30 seconds for one request, 2 minutes for all packs of one sync. After that the update fails as before and the next sync tries again.
+
 ## v0.57.0 — 2026-12-30
 
 ### Added: a job's run log can say which checks got no answer or could not be sent
