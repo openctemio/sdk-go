@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/openctemio/contract/syncfeed"
-	"github.com/openctemio/sdk-go/pkg/client"
 	"github.com/openctemio/sdk-go/pkg/core"
 	"github.com/openctemio/sdk-go/pkg/edgesync"
 	"github.com/openctemio/sdk-go/pkg/mailbox"
@@ -123,7 +122,7 @@ func (otherSync) Execute(context.Context, *core.Command) (*core.CommandExecution
 func TestServeEdgeRelayKeepsAnExistingConnectorSyncHandler(t *testing.T) {
 	mb, _ := mailbox.OpenDir(t.TempDir(), syncfeed.WriterPlatform)
 	boxes := map[string]mailbox.Mailbox{"e": mb}
-	k := &Kit{handlers: map[string]core.CommandExecutor{}, client: &client.Client{}}
+	k := relayTestKit()
 	own := otherSync{}
 	k.HandleCommand("connector_sync", own)
 	if k.ServeEdgeRelay(boxes) {
@@ -132,7 +131,7 @@ func TestServeEdgeRelayKeepsAnExistingConnectorSyncHandler(t *testing.T) {
 	if k.handlers["connector_sync"] != core.CommandExecutor(own) {
 		t.Fatal("host handler was replaced")
 	}
-	k2 := &Kit{handlers: map[string]core.CommandExecutor{}, client: &client.Client{}}
+	k2 := relayTestKit()
 	if !k2.ServeEdgeRelay(boxes) {
 		t.Fatal("relay not served on a clean kit")
 	}
