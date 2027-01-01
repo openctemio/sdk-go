@@ -92,7 +92,8 @@ func TestCostBook_LearnAndPersist(t *testing.T) {
 	if e.CPUSeconds != 150 || e.MemBytes != 300*mib || e.ThroughputTargetsPerMin != 6 {
 		t.Fatalf("first sample replaces the prior: %+v", e)
 	}
-	if c, m := b.jobDemand("nuclei"); c != 1.5 || m != 300*mib {
+	// One measured job: the demand is still the higher of it and the prior.
+	if c, m := b.jobDemand("nuclei"); c != 1.5 || m != 512*mib {
 		t.Fatalf("demand %v %v", c, m)
 	}
 	// A higher peak is taken at once; failures teach nothing; a kill

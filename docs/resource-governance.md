@@ -13,6 +13,41 @@ Everything here lives in the SDK core (`pkg/resource`,
 sensorkit gets it without code, and a tool gets it by declaring its
 `resources` in `tool.yaml`, built-in and third-party tools alike.
 
+## How many jobs fit
+
+The slots are the jobs that fit the CPU and the memory the sensor may use,
+sized for its most demanding tool, never more than the configured cap
+(`SENSOR_MAX_JOBS`). A
+tenth of the memory (256 MiB to 1 GiB) stays free for the sensor itself.
+
+A tool's demand comes from its finished jobs: the CPU time and the peak
+resident memory of the processes the tool host ran for it, kept in the
+sensor's state file.
+
+- A tool starts from a built-in estimate (or the sensor author's cost hint;
+  1 core and 512 MiB for a tool nobody listed).
+- Until 5 jobs reported a measured figure, the demand is the higher of the
+  measurement and that estimate. After that it is the measurement, never
+  below 0.1 core and 64 MiB.
+- A job killed for lack of memory raises the memory figure by half. A job
+  the sensor itself stopped (a timeout, a limit) and a failed job change
+  nothing.
+- The memory figure is the largest single process of a job, not the sum of
+  processes running together. The memory reserve, the per-tool envelope and
+  the halving below are what cover the difference.
+- A history written by an older version holds only the built-in figures; its
+  tools need 5 measured jobs like new ones.
+
+More slots mean more hosts at the same time. For tasks whose network is
+confined, the request rate toward a host and toward an address is shared by
+all jobs of the sensor, so it does not grow with the slots. The number of
+requests in flight is bounded per job, and an unconfined task paces itself
+alone ([host budget](host-budget.md)).
+
+An executor that starts processes itself reports them with
+`core.RecordProcessState`, or `core.RecordTaskUsage` when it may have killed
+the process itself.
+
 ## Host pressure
 
 Every probe (10 seconds) reads, where available:
