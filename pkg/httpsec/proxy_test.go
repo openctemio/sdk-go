@@ -309,3 +309,27 @@ func TestSafeHTTPClientWith_HeaderTimeout(t *testing.T) {
 		t.Errorf("SafeHTTPClient header wait %s", got)
 	}
 }
+
+// The owner's own endpoint name is trusted by one client, not by the process.
+func TestSafeHTTPClientForHost_TrustsOneHostForOneClient(t *testing.T) {
+	p := newFakeProxy(t)
+	useContentProxy(t, p.srv.URL)
+	own := SafeHTTPClientForHost(5*time.Second, "Store.invalid")
+
+	resp, err := own.Get("http://store.invalid/x")
+	if err != nil {
+		t.Fatalf("own host: %v", err)
+	}
+	_ = resp.Body.Close()
+	for name, c := range map[string]*http.Client{"another client": SafeHTTPClient(5 * time.Second), "no host": SafeHTTPClientForHost(5*time.Second, "")} {
+		if _, err := c.Get("http://store.invalid/x"); !errors.Is(err, ErrProxiedTargetBlocked) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if _, err := own.Get("http://other.invalid/x"); !errors.Is(err, ErrProxiedTargetBlocked) {
+		t.Errorf("another host: err = %v", err)
+	}
+	if got := p.requests(); len(got) != 1 {
+		t.Fatalf("proxy saw %v", got)
+	}
+}

@@ -122,20 +122,27 @@ func pageSeq(token, name string) (uint64, error) {
 }
 
 // ServeEdgeRelay makes the sensor carry edge relay commands (connector_sync
-// with provider "edge") for the mailboxes the host configured. Call before
-// Run. It serves nothing when no mailbox is configured, and it never
+// with provider "edge") for the mailboxes the host configured, and report the
+// edge_sync tool: the platform only chooses a relay that reports it. Call
+// before Run. A nil map means the host does not relay; an empty one means it
+// does and has no mailbox yet. It never
 // replaces a connector_sync handler the host already registered with
 // HandleCommand: then it returns false and the host's handler stays (a
 // later HandleCommand("connector_sync", ...) would replace this relay in
 // turn, because HandleCommand keeps the last handler per type).
 func (k *Kit) ServeEdgeRelay(mailboxes map[string]mailbox.Mailbox) bool {
-	if len(mailboxes) == 0 || k.client == nil {
+	if mailboxes == nil || k.client == nil {
 		return false
 	}
 	if _, taken := k.handlers["connector_sync"]; taken {
 		return false
 	}
 	k.HandleCommand("connector_sync", &EdgeRelay{Mailboxes: mailboxes, Uploader: k.client})
+	// The host's local policy still narrows what the sensor reports. The
+	// error is impossible: the name and the kind are constants.
+	if k.LocalPolicy().AllowsTool(EdgeSyncTool) {
+		_ = k.Tools().Register(core.ToolSpec{Name: EdgeSyncTool, Kind: core.ToolKindCollector})
+	}
 	return true
 }
 

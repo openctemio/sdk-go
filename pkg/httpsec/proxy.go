@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -242,17 +243,20 @@ var ErrProxiedTargetBlocked = errors.New("httpsec: target refused before the pro
 //     blocked; a name that does not resolve is refused, unless it was
 //     registered with TrustUpstreamHosts.
 //
+// ownHosts are the exact names this one client may send to the proxy although
+// they do not resolve here (SafeHTTPClientForHost).
+//
 // Only then does it return the proxy. A request that goes direct (no proxy
 // for it) is left to the dialer's own check. The function also records the
 // proxy's host:port in proxies, so the dialer can tell a proxy dial from a
 // target dial.
-func guardedProxy(next ProxyFunc, blocked func(net.IP) bool, proxies *sync.Map) ProxyFunc {
+func guardedProxy(next ProxyFunc, blocked func(net.IP) bool, proxies *sync.Map, ownHosts ...string) ProxyFunc {
 	return func(req *http.Request) (*url.URL, error) {
 		p, err := next(req)
 		if err != nil || p == nil {
 			return p, err
 		}
-		if err := checkProxiedTarget(req, blocked); err != nil {
+		if err := checkProxiedTarget(req, blocked, ownHosts...); err != nil {
 			return nil, err
 		}
 		if proxies != nil {
@@ -262,7 +266,7 @@ func guardedProxy(next ProxyFunc, blocked func(net.IP) bool, proxies *sync.Map) 
 	}
 }
 
-func checkProxiedTarget(req *http.Request, blocked func(net.IP) bool) error {
+func checkProxiedTarget(req *http.Request, blocked func(net.IP) bool, ownHosts ...string) error {
 	if req.URL == nil {
 		return fmt.Errorf("%w: request has no URL", ErrProxiedTargetBlocked)
 	}
@@ -283,7 +287,7 @@ func checkProxiedTarget(req *http.Request, blocked func(net.IP) bool) error {
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(req.Context(), host)
 	if err != nil || len(ips) == 0 {
-		if isTrustedUpstreamHost(host) {
+		if isTrustedUpstreamHost(host) || slices.ContainsFunc(ownHosts, func(h string) bool { return h != "" && strings.EqualFold(h, host) }) {
 			return nil
 		}
 		return fmt.Errorf("%w: %s does not resolve on this host, so its address cannot be checked: %v", ErrProxiedTargetBlocked, host, err)

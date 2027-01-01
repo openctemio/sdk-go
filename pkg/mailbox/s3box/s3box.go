@@ -23,7 +23,10 @@
 // Requests are signed with AWS Signature Version 4. Endpoints must be
 // https unless AllowHTTP is set (tests). Requests go through the SSRF-safe
 // client by default; an on-premises object store at a private address
-// needs AllowPrivateEndpoint.
+// needs AllowPrivateEndpoint. Through a proxy, the endpoint's own name does
+// not have to resolve on this host (httpsec.SafeHTTPClientForHost), so
+// Endpoint must be what this host's owner wrote, never a name from the
+// platform or a job.
 //
 // Stability: Experimental (docs/STABILITY.md).
 package s3box
@@ -115,16 +118,22 @@ func New(cfg Config) (*Box, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 60 * time.Second
 	}
-	c := cfg.HTTPClient
-	if c == nil {
+	b := &Box{cfg: cfg, base: u, client: cfg.HTTPClient, signer: v4.NewSigner(), now: time.Now}
+	if b.client == nil {
 		if cfg.AllowPrivateEndpoint {
-			c = &http.Client{Timeout: cfg.Timeout}
+			b.client = &http.Client{Timeout: cfg.Timeout}
 		} else {
-			c = httpsec.SafeHTTPClient(cfg.Timeout)
+			// The host requests go to: with the bucket in the host name
+			// it is not the endpoint's own.
+			target, err := url.Parse(b.objectURL("x"))
+			if err != nil {
+				return nil, errors.New("s3box: endpoint and bucket do not make a URL")
+			}
+			b.client = httpsec.SafeHTTPClientForHost(cfg.Timeout, target.Hostname())
 		}
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		b.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	return &Box{cfg: cfg, base: u, client: c, signer: v4.NewSigner(), now: time.Now}, nil
+	return b, nil
 }
 
 func (b *Box) objectURL(name string) string {
