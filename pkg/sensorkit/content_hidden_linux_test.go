@@ -136,7 +136,8 @@ func TestTaskReadsOnlyThePacksItWasGiven(t *testing.T) {
 			if got != "mine-one\nmine-two\n" {
 				t.Fatalf("the task did not read its own pack: %q (%s)", got, errText)
 			}
-			if got, _ := runTask(t, []string{in}, "find", in, "-type", "f"); strings.Count(got, "\n") != 2 {
+			if got, _ := runTask(t, []string{in}, "find", in, "-type", "f"); !strings.Contains(got, filepath.Join(in, "a", "one.txt")+"\n") ||
+				!strings.Contains(got, filepath.Join(in, "two.txt")+"\n") {
 				t.Fatalf("the task did not list its own pack: %q", got)
 			}
 
