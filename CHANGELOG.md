@@ -8,6 +8,25 @@ Unreleased changes are kept one file per change in
 
 ## Unreleased
 
+## v0.57.2 — 2027-01-01
+
+### Security: the trust is one exact host for one client
+
+- `httpsec.SafeHTTPClientForHost` lets only its own client send that one name unresolved. Other unresolvable names,
+  blocked addresses, IP literals and blocked host names are still refused, and no redirect is followed. Never pass it
+  a name that comes from the platform or a job.
+
+### Fixed: a bucket mailbox works behind a proxy on a host without public DNS
+
+- A relay or outside sensor whose only way out is a proxy, and which cannot resolve public names, was refused before
+  the proxy. The host named by the endpoint in the host's own mailbox file is now sent to the proxy, which resolves it.
+
+### Fixed: an edge relay sensor reports the edge_sync tool
+
+- The platform only chooses a relay that reports `edge_sync`, and no sensor reported it. `ServeEdgeRelay` now
+  registers it. A local policy whose `tools.allow` leaves it out still hides it.
+- `ServeEdgeRelay` with an empty (not nil) map serves and reports the relay before any mailbox is added.
+
 ## v0.57.1 — 2027-01-01
 
 ### Behaviour change: job slots follow what the tools really use
