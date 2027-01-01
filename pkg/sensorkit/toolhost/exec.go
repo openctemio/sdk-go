@@ -105,6 +105,7 @@ func (h *Host) runExec(ctx context.Context, m tool.Manifest, task tool.Task, o R
 	}
 
 	oom, oomKind := execOOM(ctx, runCtx, res)
+	recordUsage(ctx, res, oom != "")
 	// Only the host's OOM kill is a transient start failure.
 	out := &Outcome{Sandbox: be.Status(), ExitCode: -1, startKind: strings.TrimPrefix(oomKind, "oom_envelope"), Identity: p.applied}
 	if res != nil {

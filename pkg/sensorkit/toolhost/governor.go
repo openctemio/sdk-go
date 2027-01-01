@@ -349,6 +349,16 @@ func execOOM(ctx, runCtx context.Context, res *executor.Result) (reason, kind st
 	return "killed for lack of memory (SIGKILL)", startOOM
 }
 
+// recordUsage reports what a finished tool process used to the command it
+// ran for (the sensor's cost history). oom says it was killed for memory;
+// a child killed at the envelope's limit counts too. A kill by the host
+// itself is not one.
+func recordUsage(ctx context.Context, res *executor.Result, oom bool) {
+	if res != nil {
+		core.RecordTaskUsage(ctx, res.State, oom || res.EnvelopeOOM)
+	}
+}
+
 // startAndWait starts an exec-profile task once the governor admits it and
 // waits for it to end.
 func (h *Host) startAndWait(ctx, runCtx context.Context, m tool.Manifest, t executor.Task) (*executor.Result, error) {

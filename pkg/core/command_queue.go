@@ -456,6 +456,17 @@ func withUsageRecorder(ctx context.Context) (context.Context, *usageRecorder) {
 // that starts processes itself should call it after Wait. No-op outside a
 // command or with a nil state.
 func RecordProcessState(ctx context.Context, ps *os.ProcessState) {
+	if ps == nil {
+		return
+	}
+	RecordTaskUsage(ctx, ps, killedBySIGKILL(ps))
+}
+
+// RecordTaskUsage is RecordProcessState for a process the caller may have
+// killed itself (a timeout, an output cap): the SIGKILL alone then says
+// nothing, so the caller says whether the process ran out of memory. No-op
+// outside a command or with a nil state.
+func RecordTaskUsage(ctx context.Context, ps *os.ProcessState, outOfMemory bool) {
 	if ps == nil || ctx == nil {
 		return
 	}
@@ -465,11 +476,10 @@ func RecordProcessState(ctx context.Context, ps *os.ProcessState) {
 	}
 	cpu := (ps.UserTime() + ps.SystemTime()).Seconds()
 	peak := peakRSSBytes(ps)
-	killed := killedBySIGKILL(ps)
 	r.mu.Lock()
 	r.cpu += cpu
 	r.peak = max(r.peak, peak)
-	r.killed = r.killed || killed
+	r.killed = r.killed || outOfMemory
 	r.n++
 	r.mu.Unlock()
 }
